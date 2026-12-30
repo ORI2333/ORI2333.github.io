@@ -494,6 +494,15 @@
     const wordCountEl = document.getElementById("word-count");
     const btnSave = document.getElementById("btn-save-post");
     const btnDelete = document.getElementById("btn-delete-post");
+    const btnHistory = document.getElementById("btn-post-history");
+    const btnOpenTrash = document.getElementById("btn-open-trash");
+    const trashModal = document.getElementById("trash-modal");
+    const trashListEl = document.getElementById("trash-list");
+    const trashClose = document.getElementById("trash-modal-close");
+    const btnClearTrash = document.getElementById("btn-clear-trash");
+    const historyModal = document.getElementById("history-modal");
+    const historyListEl = document.getElementById("history-list");
+    const historyClose = document.getElementById("history-modal-close");
     const btnInsertUrl = document.getElementById("btn-insert-img-url");
     const btnUploadImg = document.getElementById("btn-upload-img");
 
@@ -544,8 +553,25 @@
       }
     });
 
+    const DRAFT_PREFIX = "ori_studio_draft:";
+    function draftKey(fname) {
+      return DRAFT_PREFIX + (fname || "__new__");
+    }
+    function persistDraftLocal() {
+      try {
+        localStorage.setItem(draftKey(currentFilename), JSON.stringify({
+          title: fTitle.value,
+          body: fBody.value,
+          savedAt: Date.now(),
+        }));
+      } catch (_e) {}
+    }
+    function clearDraftLocal(fname) {
+      try { localStorage.removeItem(draftKey(fname)); } catch (_e) {}
+    }
     function setDirty(flag) {
       dirty = flag;
+      if (flag) persistDraftLocal();
       if (saveStateEl) {
         saveStateEl.innerHTML = flag
           ? '<span class="dirty-dot">● 未保存</span>（按 Ctrl+S 保存）'
@@ -641,12 +667,32 @@
       fDraft.checked = Boolean(m.draft);
       fBody.value = post.body || "";
       if (btnDelete) btnDelete.disabled = currentIsNew;
+      if (btnHistory) btnHistory.disabled = currentIsNew;
       updateCoverThumb();
       updateMetaSummary();
       updateWordCount();
       renderMarkdownPreview(fBody.value, previewEl);
       setDirty(false);
       renderPostList();
+      // Offer restoring newer local autosave draft if present
+      if (post.filename) {
+        try {
+          const raw = localStorage.getItem(draftKey(post.filename));
+          if (raw) {
+            const d = JSON.parse(raw);
+            if (d && typeof d.body === "string" && d.body !== (post.body || "")) {
+              if (confirm("检测到这篇《" + (post.meta.title || post.filename) + "》有未保存的本地暂存草稿，是否恢复？")) {
+                if (d.title) fTitle.value = d.title;
+                fBody.value = d.body;
+                renderMarkdownPreview(fBody.value, previewEl);
+                setDirty(true);
+              } else {
+                clearDraftLocal(post.filename);
+              }
+            }
+          }
+        } catch (_e) {}
+      }
     }
 
     async function loadPost(name) {
@@ -704,6 +750,8 @@
       try {
         btnSave.disabled = true;
         const saved = await apiPostJson("/admin/api/post", payload);
+        clearDraftLocal(currentFilename);
+        clearDraftLocal(saved.filename);
         fillEditor(saved);
         toast("文章已保存", "ok");
         await loadPosts(saved.filename);
@@ -831,6 +879,79 @@
     if (btnNew) btnNew.addEventListener("click", newPost);
     if (btnSave) btnSave.addEventListener("click", saveCurrentPost);
     if (btnDelete) btnDelete.addEventListener("click", deleteCurrentPost);
+
+    // Trash modal
+    async function loadTrashList() {
+      if (!trashListEl) return;
+      try {
+        const res = await apiGet("/admin/api/trash");
+        const items = res.items || [];
+        if (!items.length) {
+          trashListEl.innerHTML = '<div class="empty">回收站是空的</div>';
+          return;
+        }
+        trashListEl.innerHTML = items.map((it) => (
+          '<div class="srv-row" data-trash="' + escHtml(it.trash_name) + '">' +
+          '<div><strong>' + escHtml(it.original_name) + '</strong><div class="muted" style="font-size:11.5px;">删除于 ' + escHtml(it.deleted_at) + ' · ' + Math.round(it.size / 1024 * 10) / 10 + ' KB</div></div>' +
+          '<div class="studio-actions"><button type="button" class="btn btn-primary btn-sm" data-trash-act="restore">恢复</button><button type="button" class="btn btn-danger btn-sm" data-trash-act="delete">彻底删除</button></div></div>'
+        )).join("");
+        trashListEl.querySelectorAll("[data-trash-act]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const name = btn.closest("[data-trash]").getAttribute("data-trash");
+            const act = btn.getAttribute("data-trash-act");
+            if (act === "delete") {
+              if (!confirm("彻底删除后无法恢复，确定继续？")) return;
+              await apiPostJson("/admin/api/trash/delete", { trash_name: name });
+              toast("已彻底删除", "ok");
+            } else {
+              await apiPostJson("/admin/api/trash/restore", { trash_name: name, overwrite: false });
+              toast("已恢复文章", "ok");
+              loadPosts();
+            }
+            loadTrashList();
+          });
+        });
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+    if (btnOpenTrash && trashModal) {
+      btnOpenTrash.addEventListener("click", () => { trashModal.hidden = false; loadTrashList(); });
+      if (trashClose) trashClose.addEventListener("click", () => { trashModal.hidden = true; });
+      trashModal.addEventListener("click", (e) => { if (e.target === trashModal) trashModal.hidden = true; });
+    }
+    if (btnClearTrash) {
+      btnClearTrash.addEventListener("click", async () => {
+        if (!confirm("确定清空整个回收站？所有文件将永久删除。")) return;
+        const r = await apiPostJson("/admin/api/trash/delete", { clear_all: true });
+        toast("已清空 " + (r.deleted_count || 0) + " 篇", "ok");
+        loadTrashList();
+      });
+    }
+
+    // History modal
+    if (btnHistory && historyModal) {
+      btnHistory.addEventListener("click", async () => {
+        if (currentIsNew || !currentFilename) return;
+        historyModal.hidden = false;
+        historyListEl.innerHTML = '<div class="empty">读取 Git 历史...</div>';
+        try {
+          const r = await apiGet("/admin/api/post/history?name=" + encodeURIComponent(currentFilename));
+          const list = r.history || [];
+          if (!list.length) {
+            historyListEl.innerHTML = '<div class="empty">这篇文章暂无 Git 提交记录</div>';
+            return;
+          }
+          historyListEl.innerHTML = list.map((it) => (
+            '<div class="srv-row"><div><strong>' + escHtml(it.subject) + '</strong><div class="muted" style="font-size:11.5px;">' + escHtml(it.date) + ' · ' + escHtml(it.author) + '</div></div><span class="status-pill">' + escHtml(it.hash) + '</span></div>'
+          )).join("");
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+      if (historyClose) historyClose.addEventListener("click", () => { historyModal.hidden = true; });
+      historyModal.addEventListener("click", (e) => { if (e.target === historyModal) historyModal.hidden = true; });
+    }
     if (btnUploadMd && inputUploadMd) {
       btnUploadMd.addEventListener("click", () => inputUploadMd.click());
       inputUploadMd.addEventListener("change", () => {
@@ -1050,6 +1171,7 @@
       gv("vs-views-enabled").checked = Boolean(it.views_enabled);
       gv("vs-comments-enabled").checked = Boolean(it.comments_enabled);
       gv("vs-comments-mod").checked = Boolean(it.comments_moderation);
+      if (gv("vs-default-accent")) gv("vs-default-accent").value = it.default_accent || "aurora";
 
       gv("vs-h-title").value = h.title || "";
       gv("vs-h-subtitle").value = h.subtitle || "";
@@ -1094,6 +1216,7 @@
           views_enabled: gv("vs-views-enabled").checked,
           comments_enabled: gv("vs-comments-enabled").checked,
           comments_moderation: gv("vs-comments-mod").checked,
+          default_accent: gv("vs-default-accent") ? gv("vs-default-accent").value : "aurora",
         },
         hexo: {
           title: gv("vs-h-title").value,

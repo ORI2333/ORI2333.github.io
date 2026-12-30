@@ -107,24 +107,30 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/recommend":
             self.send_json(recommend_for_ip(client_ip(self)))
             return
+        if path == "/api/likes":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            post_path = normalize_interaction_path(query.get("path", [""])[0])
+            opts = get_site_options()
+            self.send_json({"path": post_path, "likes": get_like_count(post_path), "default_accent": opts["default_accent"]})
+            return
         if path == "/api/views":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             opts = get_site_options()
             if not opts["views_enabled"]:
-                self.send_json({"enabled": False, "views": 0})
+                self.send_json({"enabled": False, "views": 0, "default_accent": opts["default_accent"]})
                 return
             post_path = normalize_interaction_path(query.get("path", [""])[0])
-            self.send_json({"enabled": True, "path": post_path, "views": get_view_count(post_path)})
+            self.send_json({"enabled": True, "path": post_path, "views": get_view_count(post_path), "likes": get_like_count(post_path), "default_accent": opts["default_accent"]})
             return
         if path == "/api/views/batch":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             opts = get_site_options()
             if not opts["views_enabled"]:
-                self.send_json({"enabled": False, "counts": {}})
+                self.send_json({"enabled": False, "counts": {}, "default_accent": opts["default_accent"]})
                 return
             raw_paths = query.get("paths", [""])[0]
             paths = [p.strip() for p in raw_paths.split(",") if p.strip()][:80]
-            self.send_json({"enabled": True, "counts": get_views_batch(paths)})
+            self.send_json({"enabled": True, "counts": get_views_batch(paths), "default_accent": opts["default_accent"]})
             return
         if path == "/api/comments":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -227,6 +233,24 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/admin/api/interaction":
                 self.send_json(get_site_options())
                 return
+            if path == "/admin/api/trash":
+                self.send_json({"items": studio.list_trash()})
+                return
+            if path == "/admin/api/post/history":
+                name = query.get("name", [""])[0]
+                self.send_json({"history": studio.post_git_history(name)})
+                return
+            if path == "/admin/api/backup":
+                data = studio.create_backup_archive_bytes(DB_PATH)
+                stamp = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y%m%d-%H%M%S")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/gzip")
+                self.send_header("Content-Disposition", f'attachment; filename="ori-blog-backup-{stamp}.tar.gz"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == "/admin/api/server":
                 data = studio.get_server_status()
                 with connect() as conn:
@@ -257,11 +281,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/likes":
+            try:
+                raw = self.read_body()
+                payload = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+                post_path = normalize_interaction_path(str(payload.get("path") or ""))
+                if not post_path:
+                    self.send_json({"error": "无效路径"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                self.send_json({"path": post_path, "likes": increment_like(post_path)})
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
         if path == "/api/views":
             try:
                 opts = get_site_options()
                 if not opts["views_enabled"]:
-                    self.send_json({"enabled": False, "views": 0})
+                    self.send_json({"enabled": False, "views": 0, "default_accent": opts["default_accent"]})
                     return
                 raw = self.read_body()
                 payload = json.loads(raw.decode("utf-8")) if raw.strip() else {}
@@ -270,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "无效路径"}, status=HTTPStatus.BAD_REQUEST)
                     return
                 count = increment_view(post_path)
-                self.send_json({"enabled": True, "path": post_path, "views": count})
+                self.send_json({"enabled": True, "path": post_path, "views": count, "likes": get_like_count(post_path), "default_accent": opts["default_accent"]})
             except Exception as exc:
                 self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
@@ -387,6 +423,8 @@ class Handler(BaseHTTPRequestHandler):
                     for k in ("views_enabled", "comments_enabled", "comments_moderation"):
                         if k in i_in:
                             set_site_option(k, "1" if i_in[k] else "0")
+                    if "default_accent" in i_in and str(i_in["default_accent"]) in {"aurora", "sakura", "sunset", "glacier"}:
+                        set_site_option("default_accent", str(i_in["default_accent"]))
                 res = studio.save_visual_settings(payload)
                 res["interaction"] = get_site_options()
                 self.send_json(res)
@@ -396,7 +434,17 @@ class Handler(BaseHTTPRequestHandler):
                 for k in ("views_enabled", "comments_enabled", "comments_moderation"):
                     if k in payload:
                         set_site_option(k, "1" if payload[k] else "0")
+                if "default_accent" in payload and str(payload["default_accent"]) in {"aurora", "sakura", "sunset", "glacier"}:
+                    set_site_option("default_accent", str(payload["default_accent"]))
                 self.send_json(get_site_options())
+                return
+            if path == "/admin/api/trash/restore":
+                payload = json.loads(raw.decode("utf-8"))
+                self.send_json(studio.restore_trash(str(payload.get("trash_name") or ""), overwrite=bool(payload.get("overwrite", False))))
+                return
+            if path == "/admin/api/trash/delete":
+                payload = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+                self.send_json(studio.delete_trash(str(payload.get("trash_name") or ""), clear_all=bool(payload.get("clear_all", False))))
                 return
             if path == "/admin/api/comments/action":
                 payload = json.loads(raw.decode("utf-8"))
@@ -537,6 +585,9 @@ def init_db() -> None:
             "create table if not exists post_views (path text primary key, views integer not null default 0, updated_at integer not null)"
         )
         conn.execute(
+            "create table if not exists post_likes (path text primary key, likes integer not null default 0, updated_at integer not null)"
+        )
+        conn.execute(
             "create table if not exists comments ("
             "id integer primary key autoincrement, "
             "path text not null, "
@@ -553,7 +604,7 @@ def init_db() -> None:
         conn.execute(
             "create table if not exists site_options (key text primary key, value text not null)"
         )
-        for key, default_val in (("views_enabled", "1"), ("comments_enabled", "1"), ("comments_moderation", "0")):
+        for key, default_val in (("views_enabled", "1"), ("comments_enabled", "1"), ("comments_moderation", "0"), ("default_accent", "aurora")):
             conn.execute("insert or ignore into site_options (key, value) values (?, ?)", (key, default_val))
         columns = {row[1] for row in conn.execute("pragma table_info(ip_cache)")}
         for name, definition in (("country", "text not null default ''"), ("latitude", "real"), ("longitude", "real")):
@@ -638,21 +689,79 @@ def delete_session(token: str) -> None:
         conn.execute("delete from sessions where token_hash = ?", (hash_token(token),))
 
 
-def get_site_options() -> dict[str, bool]:
-    defaults = {"views_enabled": True, "comments_enabled": True, "comments_moderation": False}
+def get_site_options() -> dict[str, object]:
+    defaults: dict[str, object] = {
+        "views_enabled": True,
+        "comments_enabled": True,
+        "comments_moderation": False,
+        "default_accent": "aurora",
+    }
     with connect() as conn:
         rows = conn.execute("select key, value from site_options").fetchall()
     for row in rows:
-        if row["key"] in defaults:
-            defaults[row["key"]] = str(row["value"]) in {"1", "true", "True", "yes"}
+        k = row["key"]
+        if k == "default_accent":
+            if str(row["value"]) in {"aurora", "sakura", "sunset", "glacier"}:
+                defaults[k] = str(row["value"])
+        elif k in defaults:
+            defaults[k] = str(row["value"]) in {"1", "true", "True", "yes"}
     return defaults
 
 
 def set_site_option(key: str, value: str) -> None:
-    if key not in {"views_enabled", "comments_enabled", "comments_moderation"}:
+    if key not in {"views_enabled", "comments_enabled", "comments_moderation", "default_accent"}:
         return
     with connect() as conn:
         conn.execute("insert or replace into site_options (key, value) values (?, ?)", (key, value))
+
+
+def get_like_count(post_path: str) -> int:
+    if not post_path:
+        return 0
+    with connect() as conn:
+        row = conn.execute("select likes from post_likes where path = ?", (post_path,)).fetchone()
+    return int(row["likes"]) if row else 0
+
+
+def increment_like(post_path: str) -> int:
+    now = int(time.time())
+    with connect() as conn:
+        conn.execute(
+            "insert into post_likes (path, likes, updated_at) values (?, 1, ?) "
+            "on conflict(path) do update set likes = likes + 1, updated_at = excluded.updated_at",
+            (post_path, now),
+        )
+        row = conn.execute("select likes from post_likes where path = ?", (post_path,)).fetchone()
+    return int(row["likes"]) if row else 1
+
+
+def get_leaderboard_rows() -> list[dict[str, object]]:
+    with connect() as conn:
+        views_rows = conn.execute("select path, views from post_views order by views desc").fetchall()
+        likes_map = {r["path"]: int(r["likes"]) for r in conn.execute("select path, likes from post_likes").fetchall()}
+        cm_map = {r["path"]: int(r["c"]) for r in conn.execute("select path, count(*) as c from comments where status = 'approved' group by path").fetchall()}
+    # Load titles from share-map.json if available
+    titles: dict[str, str] = {}
+    sm_path = studio.WEB_ROOT / "share-map.json"
+    if sm_path.exists():
+        try:
+            sm = json.loads(sm_path.read_text(encoding="utf-8"))
+            for item in (sm.get("posts") or {}).values():
+                if isinstance(item, dict) and item.get("path"):
+                    titles[normalize_interaction_path(str(item["path"]))] = str(item.get("title") or "")
+        except Exception:
+            pass
+    out = []
+    for r in views_rows:
+        p = str(r["path"])
+        out.append({
+            "path": p,
+            "title": titles.get(p) or p,
+            "views": int(r["views"]),
+            "likes": likes_map.get(p, 0),
+            "comments": cm_map.get(p, 0),
+        })
+    return out
 
 
 def normalize_interaction_path(raw: str) -> str:
@@ -1156,6 +1265,14 @@ def dashboard_page() -> str:
                 }
             )
     map_data = {"countries": country_counts, "markers": markers}
+    leaderboard = get_leaderboard_rows()
+    leaderboard_html = "".join(
+        f"<tr><td class=\"path\"><a href=\"/blog{escape(r['path'])}\" target=\"_blank\" rel=\"noreferrer\">{escape(r['title'])}</a></td>"
+        f"<td><strong>{r['views']}</strong></td>"
+        f"<td>{r['likes']}</td>"
+        f"<td>{r['comments']}</td></tr>"
+        for r in leaderboard
+    ) or '<tr><td colspan="4" class="empty">暂无阅读数据</td></tr>'
     body = f"""
         <section class="dashboard-intro">
           <div>
@@ -1187,7 +1304,14 @@ def dashboard_page() -> str:
           </section>
         </section>
         <section class="panel">
-          <div class="section-heading"><div><h2>文章访问量</h2><p class="muted">点击路径查看最近 7 天的合并访客</p></div></div>
+          <div class="section-heading"><div><h2>文章阅读量总榜</h2><p class="muted">累计阅读量、点赞数与已通过评论数（来自 SQLite 持久统计）</p></div><span class="panel-kpi">{len(leaderboard)} 篇文章</span></div>
+          <table>
+            <thead><tr><th>文章标题</th><th>累计阅读</th><th>点赞</th><th>评论</th></tr></thead>
+            <tbody>{leaderboard_html}</tbody>
+          </table>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><h2>近 7 天文章访问量</h2><p class="muted">点击路径查看最近 7 天的合并访客</p></div></div>
           <table>
             <thead><tr><th>文章路径</th><th>访问</th><th>独立 IP</th><th>最近访问</th></tr></thead>
             <tbody>{''.join(article_row(row) for row in article_stats) or '<tr><td colspan="4" class="empty">暂无文章访问</td></tr>'}</tbody>
@@ -1217,17 +1341,32 @@ def dashboard_page() -> str:
             if (emptyNode) {{ emptyNode.hidden = false; emptyNode.textContent = '地图组件加载失败，仍可查看下方访客列表。'; }}
             return;
           }}
-          new window.jsVectorMap({{
-            selector: '#visitor-map',
-            map: 'world',
-            zoomButtons: true,
-            zoomOnScroll: false,
-            markers: data.markers,
-            markerStyle: {{ initial: {{ fill: '#f9736b', stroke: '#ffffff', strokeWidth: 1.5 }} }},
-            markerLabelStyle: {{ initial: {{ display: 'none' }} }},
-            visualizeData: {{ scale: ['#d9f0ff', '#2b86d6'], values: data.countries }},
-            regionStyle: {{ initial: {{ fill: 'rgba(180,204,228,0.45)', stroke: 'rgba(255,255,255,0.75)', strokeWidth: 0.45 }} }}
-          }});
+          function renderMap() {{
+            mapNode.innerHTML = '';
+            var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+            new window.jsVectorMap({{
+              selector: '#visitor-map',
+              map: 'world',
+              zoomButtons: true,
+              zoomOnScroll: false,
+              backgroundColor: 'transparent',
+              markers: data.markers,
+              markerStyle: {{
+                initial: {{ fill: '#f9736b', stroke: dark ? '#182030' : '#ffffff', strokeWidth: 1.5, r: 5 }},
+                hover: {{ fill: '#51aded', stroke: '#ffffff', strokeWidth: 2, r: 6.5 }}
+              }},
+              markerLabelStyle: {{ initial: {{ display: 'none' }} }},
+              visualizeData: {{ scale: dark ? ['#27405d', '#51aded'] : ['#d9f0ff', '#2b86d6'], values: data.countries }},
+              regionStyle: {{
+                initial: {{ fill: dark ? 'rgba(92,118,150,0.34)' : 'rgba(180,204,228,0.48)', stroke: dark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.82)', strokeWidth: 0.45 }},
+                hover: {{ fill: dark ? '#64c2b8' : '#51aded', fillOpacity: 0.85 }}
+              }}
+            }});
+          }}
+          renderMap();
+          new MutationObserver(function(ms){{
+            if (ms.some(function(m){{ return m.attributeName === 'data-theme'; }})) renderMap();
+          }}).observe(document.documentElement, {{ attributes: true, attributeFilter: ['data-theme'] }});
         }})();
         </script>
         """
@@ -1404,6 +1543,7 @@ def write_page(csrf_token: str) -> str:
               </div>
               <div id="post-list" class="post-list"><div class="empty">加载文章列表...</div></div>
               <div class="drop-hint">支持拖拽多个 .md 文件到此区域</div>
+              <button id="btn-open-trash" type="button" class="btn btn-sm">回收站</button>
             </aside>
             <section class="studio-main">
               <div class="title-hero">
@@ -1481,11 +1621,35 @@ def write_page(csrf_token: str) -> str:
               <div class="save-bar">
                 <div><span id="save-state">准备就绪</span> · <span id="word-count">0 字符</span></div>
                 <div class="studio-actions">
+                  <button id="btn-post-history" type="button" class="btn btn-sm" disabled>历史</button>
                   <button id="btn-delete-post" type="button" class="btn btn-danger btn-sm" disabled>删除文章</button>
                   <button id="btn-save-post" type="button" class="btn btn-primary">保存文章 (Ctrl+S)</button>
                 </div>
               </div>
             </section>
+          </div>
+        </div>
+
+        <div id="trash-modal" class="modal-backdrop" hidden>
+          <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-label="文章回收站">
+            <div class="section-heading">
+              <h3>文章回收站</h3>
+              <div class="studio-actions">
+                <button id="btn-clear-trash" type="button" class="btn btn-danger btn-sm">清空回收站</button>
+                <button id="trash-modal-close" type="button" class="btn btn-sm">关闭</button>
+              </div>
+            </div>
+            <div id="trash-list" class="cm-list"><div class="empty">加载中...</div></div>
+          </div>
+        </div>
+
+        <div id="history-modal" class="modal-backdrop" hidden>
+          <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-label="文章 Git 历史">
+            <div class="section-heading">
+              <h3>文章历史记录</h3>
+              <button id="history-modal-close" type="button" class="btn btn-sm">关闭</button>
+            </div>
+            <div id="history-list" class="cm-list"><div class="empty">加载中...</div></div>
           </div>
         </div>
 
@@ -1541,6 +1705,17 @@ def settings_page(csrf_token: str) -> str:
                   <label class="vs-switch"><input id="vs-views-enabled" type="checkbox"><span>启用文章阅读量统计</span></label>
                   <label class="vs-switch"><input id="vs-comments-enabled" type="checkbox"><span>启用文章评论区</span></label>
                   <label class="vs-switch"><input id="vs-comments-mod" type="checkbox"><span>评论先审后发（需在「评论」页通过）</span></label>
+                </div>
+                <div class="meta-grid vs-grid">
+                  <div class="field col-4">
+                    <label for="vs-default-accent">全站默认渐变配色</label>
+                    <select id="vs-default-accent">
+                      <option value="aurora">蓝绿极光（默认）</option>
+                      <option value="sakura">樱粉紫霞</option>
+                      <option value="sunset">日落琥珀</option>
+                      <option value="glacier">冰川青柠</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -1632,6 +1807,7 @@ def server_page(csrf_token: str) -> str:
               <span id="srv-load" class="status-pill">负载：-</span>
             </div>
             <div class="studio-actions">
+              <a href="/admin/api/backup" class="btn btn-sm">下载数据备份</a>
               <label class="vs-switch"><input id="srv-auto" type="checkbox" checked><span>每 5 秒自动刷新</span></label>
               <button id="srv-refresh" type="button" class="btn btn-primary btn-sm">立即刷新</button>
             </div>

@@ -1815,6 +1815,25 @@ select {
   .srv-grid { grid-template-columns: 1fr; }
 }
 
+.modal-card.modal-wide {
+  width: min(680px, 100%);
+  max-height: 82vh;
+  overflow-y: auto;
+}
+.jvm-zoom-btn {
+  border-radius: 8px !important;
+  background: var(--glass-bg-strong) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: var(--glass-specular) !important;
+}
+.jvm-tooltip {
+  border-radius: 10px !important;
+  background: rgba(20, 28, 42, .9) !important;
+  border: 1px solid rgba(255, 255, 255, .2) !important;
+  padding: 6px 10px !important;
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1080px) {
   .studio-shell {

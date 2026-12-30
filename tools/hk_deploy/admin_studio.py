@@ -9,7 +9,10 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -425,6 +428,107 @@ def delete_post(raw_name: str) -> dict[str, Any]:
     dest = TRASH_DIR / f"{stamp}-{name}"
     shutil.move(str(path), str(dest))
     return {"deleted": name, "trash": str(dest)}
+
+
+def _safe_trash_file(raw_name: str) -> Path:
+    name = Path(str(raw_name or "").replace("\\", "/")).name.strip()
+    if not name or any(ch in name for ch in ("\x00", "/", "\\")) or name in {".", ".."}:
+        raise ValueError("非法回收站文件名。")
+    target = (TRASH_DIR / name).resolve()
+    root = TRASH_DIR.resolve()
+    if target.parent != root or not target.exists() or not target.is_file():
+        raise FileNotFoundError(f"回收站文件不存在：{name}")
+    return target
+
+
+def list_trash() -> list[dict[str, Any]]:
+    if not TRASH_DIR.exists():
+        return []
+    items = []
+    for path in sorted(TRASH_DIR.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        orig = re.sub(r"^\d{8}-\d{6}-(?:rename-)?", "", path.name)
+        items.append({
+            "trash_name": path.name,
+            "original_name": orig,
+            "size": stat.st_size,
+            "deleted_at": dt.datetime.fromtimestamp(stat.st_mtime, tz=SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M"),
+        })
+    return items
+
+
+def restore_trash(raw_name: str, overwrite: bool = False) -> dict[str, Any]:
+    src = _safe_trash_file(raw_name)
+    orig = safe_post_filename(re.sub(r"^\d{8}-\d{6}-(?:rename-)?", "", src.name))
+    posts_dir().mkdir(parents=True, exist_ok=True)
+    dest = posts_dir() / orig
+    if dest.exists() and not overwrite:
+        raise FileExistsError(f"文章目录已存在同名文件：{orig}")
+    shutil.move(str(src), str(dest))
+    return {"restored": orig}
+
+
+def delete_trash(raw_name: str = "", clear_all: bool = False) -> dict[str, Any]:
+    if clear_all:
+        count = 0
+        if TRASH_DIR.exists():
+            for p in TRASH_DIR.glob("*.md"):
+                if p.is_file():
+                    p.unlink(missing_ok=True)
+                    count += 1
+        return {"deleted_count": count}
+    target = _safe_trash_file(raw_name)
+    target.unlink()
+    return {"deleted": target.name}
+
+
+def post_git_history(raw_name: str) -> list[dict[str, str]]:
+    if not repo_ready():
+        return []
+    name = safe_post_filename(raw_name)
+    rel = f"source/_posts/{name}"
+    proc = run_cmd(
+        ["git", "log", "-n", "15", "--pretty=format:%h\t%ci\t%an\t%s", "--", rel],
+        check=False,
+    )
+    items = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t", 3)
+        if len(parts) < 4:
+            continue
+        items.append({
+            "hash": parts[0],
+            "date": parts[1][:19],
+            "author": parts[2],
+            "subject": parts[3],
+        })
+    return items
+
+
+def create_backup_archive_bytes(db_path: Path) -> bytes:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        tar_path = tmp_dir / "ori-blog-backup.tar.gz"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            if db_path.exists():
+                db_snap = tmp_dir / "admin.sqlite3"
+                src = sqlite3.connect(str(db_path))
+                dst = sqlite3.connect(str(db_snap))
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+                tf.add(db_snap, arcname="admin.sqlite3")
+            if STATE_PATH.exists():
+                tf.add(STATE_PATH, arcname="studio-state.json")
+            for rel in ("_config.yml", "_config.kratos-rebirth.yml", "tools/hk_deploy/hk_deploy.config.json", "tools/hk_deploy/_config.hk.yml", "source/robots.txt"):
+                fp = SOURCE_REPO / rel
+                if fp.exists():
+                    tf.add(fp, arcname=f"config/{rel}")
+        return tar_path.read_bytes()
 
 
 def save_uploaded_md(filename: str, content_bytes: bytes, overwrite: bool = False) -> dict[str, Any]:
