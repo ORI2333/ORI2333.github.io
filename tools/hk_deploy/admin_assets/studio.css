@@ -172,7 +172,11 @@ body::after {
   z-index: 60;
   max-width: 1480px;
   margin: 12px auto 0;
-  padding: 0 18px;
+  padding: 0 20px 0 96px;
+  transition: padding .28s cubic-bezier(.22, 1, .36, 1);
+}
+html[data-dock-side="right"] .ori-topbar {
+  padding: 0 96px 0 20px;
 }
 
 .ori-topbar-inner {
@@ -286,24 +290,34 @@ body::after {
 main.ori-main {
   max-width: 1480px;
   margin: 0 auto;
-  padding: 18px 18px 118px;
+  padding: 18px 20px 44px 96px;
+  transition: padding .28s cubic-bezier(.22, 1, .36, 1);
+}
+html[data-dock-side="right"] main.ori-main {
+  padding: 18px 96px 44px 20px;
 }
 
-/* ---------- Floating Apple Liquid Glass Dock ---------- */
+/* ---------- Floating Side Apple Liquid Glass Dock (Left / Right) ---------- */
 .ori-dock-wrap {
   position: fixed;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
   z-index: 90;
-  max-width: calc(100vw - 20px);
+  transition: left .28s ease, right .28s ease;
+}
+
+html[data-dock-side="right"] .ori-dock-wrap {
+  left: auto;
+  right: 16px;
 }
 
 .ori-dock {
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 9px 12px;
+  padding: 10px 8px;
   border-radius: 26px;
   background: var(--dock-bg);
   -webkit-backdrop-filter: var(--blur-heavy);
@@ -326,8 +340,8 @@ html[data-theme="dark"] .ori-dock {
 
 .dock-item {
   position: relative;
-  width: 48px;
-  height: 48px;
+  width: 46px;
+  height: 46px;
   padding: 0;
   border-radius: 15px;
   border: 1px solid var(--glass-border);
@@ -338,7 +352,7 @@ html[data-theme="dark"] .ori-dock {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transform-origin: bottom center;
+  transform-origin: left center;
   transition:
     transform .28s cubic-bezier(.34, 1.56, .64, 1),
     background .2s,
@@ -346,22 +360,34 @@ html[data-theme="dark"] .ori-dock {
     color .2s;
 }
 
+html[data-dock-side="right"] .dock-item {
+  transform-origin: right center;
+}
+
 .dock-item svg {
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
   stroke-width: 1.85;
 }
 
 .dock-item:hover {
-  transform: translateY(-10px) scale(1.18);
+  transform: translateX(8px) scale(1.16);
   background: var(--glass-bg-strong);
   box-shadow: var(--glass-specular), 0 14px 26px rgba(81, 173, 237, .28);
   color: var(--accent-blue);
   z-index: 2;
 }
 
+html[data-dock-side="right"] .dock-item:hover {
+  transform: translateX(-8px) scale(1.16);
+}
+
 .dock-item.neighbor {
-  transform: translateY(-4px) scale(1.07);
+  transform: translateX(4px) scale(1.06);
+}
+
+html[data-dock-side="right"] .dock-item.neighbor {
+  transform: translateX(-4px) scale(1.06);
 }
 
 .dock-item.active {
@@ -376,14 +402,19 @@ html[data-theme="dark"] .ori-dock {
 .dock-item.active::after {
   content: "";
   position: absolute;
-  bottom: -6px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: linear-gradient(90deg, #51aded, #78ce79);
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 16px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #51aded, #78ce79);
   box-shadow: 0 0 8px rgba(81, 173, 237, .85);
+}
+
+html[data-dock-side="right"] .dock-item.active::after {
+  left: auto;
+  right: -6px;
 }
 
 .dock-item.danger:hover {
@@ -393,10 +424,10 @@ html[data-theme="dark"] .ori-dock {
 
 .dock-item .dock-tip {
   position: absolute;
-  bottom: calc(100% + 12px);
-  left: 50%;
-  transform: translateX(-50%) translateY(4px);
-  padding: 4px 10px;
+  left: calc(100% + 14px);
+  top: 50%;
+  transform: translateY(-50%) translateX(-4px);
+  padding: 5px 11px;
   border-radius: 999px;
   background: var(--glass-bg-strong);
   -webkit-backdrop-filter: var(--blur);
@@ -412,16 +443,22 @@ html[data-theme="dark"] .ori-dock {
   transition: opacity .16s, transform .18s;
 }
 
+html[data-dock-side="right"] .dock-item .dock-tip {
+  left: auto;
+  right: calc(100% + 14px);
+  transform: translateY(-50%) translateX(4px);
+}
+
 .dock-item:hover .dock-tip {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transform: translateY(-50%) translateX(0);
 }
 
 .dock-sep {
-  width: 1px;
-  height: 30px;
-  background: linear-gradient(180deg, transparent, var(--glass-border), transparent);
-  margin: 0 2px;
+  width: 28px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--glass-border), transparent);
+  margin: 2px 0;
   flex: none;
 }
 
@@ -1528,23 +1565,71 @@ html[data-theme="dark"] .alert.ok {
   .summary {
     grid-template-columns: 1fr 1fr;
   }
+  .ori-topbar,
+  html[data-dock-side="right"] .ori-topbar {
+    padding: 0 12px;
+  }
+  main.ori-main,
+  html[data-dock-side="right"] main.ori-main {
+    padding: 14px 12px 104px;
+  }
+  .ori-dock-wrap,
+  html[data-dock-side="right"] .ori-dock-wrap {
+    top: auto;
+    bottom: 14px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 16px);
+  }
   .ori-brand-text span,
   .ori-top-page-tag {
     display: none;
   }
   .ori-dock {
+    flex-direction: row;
     gap: 5px;
     padding: 7px 9px;
     border-radius: 22px;
   }
+  .dock-sep {
+    width: 1px;
+    height: 26px;
+    margin: 0 2px;
+  }
   .dock-item {
-    width: 42px;
-    height: 42px;
-    border-radius: 13px;
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    transform-origin: bottom center;
+  }
+  .dock-item:hover,
+  html[data-dock-side="right"] .dock-item:hover {
+    transform: translateY(-6px) scale(1.1);
+  }
+  .dock-item.neighbor,
+  html[data-dock-side="right"] .dock-item.neighbor {
+    transform: translateY(-2px) scale(1.04);
+  }
+  .dock-item.active::after,
+  html[data-dock-side="right"] .dock-item.active::after {
+    left: 50%;
+    right: auto;
+    top: auto;
+    bottom: -5px;
+    transform: translateX(-50%);
+    width: 14px;
+    height: 3.5px;
+  }
+  .dock-item .dock-tip {
+    display: none;
+  }
+  .dock-side-btn {
+    display: none;
   }
   .dock-item svg {
-    width: 20px;
-    height: 20px;
+    width: 19px;
+    height: 19px;
   }
   .col-8, .col-6, .col-4, .col-3, .col-2 {
     grid-column: span 12;

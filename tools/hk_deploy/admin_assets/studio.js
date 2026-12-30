@@ -28,7 +28,28 @@
     });
   });
 
-  // ---------- macOS Liquid Glass Dock Neighbor Magnification ----------
+  // ---------- macOS Liquid Glass Side Dock (Left / Right switchable) ----------
+  const DOCK_SIDE_KEY = "ori_blog_admin_dock_side";
+  function applyDockSide(side) {
+    const normalized = side === "right" ? "right" : "left";
+    document.documentElement.setAttribute("data-dock-side", normalized);
+    localStorage.setItem(DOCK_SIDE_KEY, normalized);
+    document.querySelectorAll("[data-dock-side-toggle]").forEach((btn) => {
+      const tip = btn.querySelector(".dock-tip");
+      const label = normalized === "left" ? "移到右侧" : "移到左侧";
+      if (tip) tip.textContent = label;
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("title", label);
+    });
+  }
+  applyDockSide(localStorage.getItem(DOCK_SIDE_KEY) || "left");
+  document.querySelectorAll("[data-dock-side-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-dock-side") === "right" ? "right" : "left";
+      applyDockSide(cur === "left" ? "right" : "left");
+    });
+  });
+
   const dockItems = Array.from(document.querySelectorAll(".ori-dock .dock-item"));
   dockItems.forEach((item, idx) => {
     item.addEventListener("mouseenter", () => {

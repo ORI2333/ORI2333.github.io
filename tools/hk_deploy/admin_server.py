@@ -881,6 +881,7 @@ def svg_icon(name: str) -> str:
         "logout": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
         "sun": '<svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>',
         "moon": '<svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+        "swap": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>',
         "image": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>',
         "upload": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
         "rocket": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/></svg>',
@@ -1180,6 +1181,7 @@ def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
             <a class="{cls('stats')}" href="/admin/" aria-label="访问统计">{svg_icon("chart")}<span class="dock-tip">统计</span></a>
             <a class="{cls('password')}" href="/admin/password" aria-label="修改密码">{svg_icon("key")}<span class="dock-tip">密码</span></a>
             <span class="dock-sep" aria-hidden="true"></span>
+            <button type="button" class="dock-item dock-side-btn" data-dock-side-toggle aria-label="切换 Dock 左右位置">{svg_icon("swap")}<span class="dock-tip">移到右侧</span></button>
             <a class="dock-item" href="/blog/" target="_blank" rel="noreferrer" aria-label="查看主站">{svg_icon("globe")}<span class="dock-tip">主站</span></a>
             <button type="button" class="dock-item" data-theme-toggle aria-label="切换深浅模式">{svg_icon("sun")}{svg_icon("moon")}<span class="dock-tip">主题</span></button>
             <form class="dock-form" method="post" action="/admin/logout">
@@ -1202,7 +1204,7 @@ def base_page(title: str, body: str, head: str = "") -> str:
   <meta name="robots" content="noindex,nofollow">
   <title>{escape(title)} - ORI Studio</title>
   <link rel="icon" href="/blog/images/theme/头像.jpg">
-  <script>(function(){{try{{var t=localStorage.getItem('ori_blog_admin_theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}}catch(e){{}}}})();</script>
+  <script>(function(){{try{{var t=localStorage.getItem('ori_blog_admin_theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);var s=localStorage.getItem('ori_blog_admin_dock_side')||'left';document.documentElement.setAttribute('data-dock-side',s==='right'?'right':'left');}}catch(e){{}}}})();</script>
   <link rel="stylesheet" href="/admin/assets/studio.css">
   {head}
 </head>
