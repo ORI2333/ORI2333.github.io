@@ -195,12 +195,26 @@
         return;
       }
       if (pillDirty) {
-        if (s.dirty_count > 0) {
-          pillDirty.textContent = "未同步变更：" + s.dirty_count + " 项";
+        const unsynced = Number(s.unsynced_total != null ? s.unsynced_total : (s.dirty_count + s.ahead));
+        if (s.dirty_count > 0 || s.ahead > 0) {
+          const parts = [];
+          if (s.dirty_count > 0) parts.push("改动 " + s.dirty_count);
+          if (s.ahead > 0) parts.push("待推 " + s.ahead);
+          pillDirty.textContent = "未同步：" + parts.join(" · ");
           pillDirty.className = "status-pill warn";
         } else {
           pillDirty.textContent = "工作区干净";
           pillDirty.className = "status-pill ok";
+        }
+        const topBadge = document.getElementById("ori-top-sync-badge");
+        if (topBadge) {
+          if (unsynced > 0) {
+            topBadge.hidden = false;
+            topBadge.textContent = "待同步 " + unsynced;
+            topBadge.style.color = "#d97706";
+          } else {
+            topBadge.hidden = true;
+          }
         }
       }
       if (pillGit) {
@@ -622,21 +636,54 @@
           const active = !currentIsNew && p.filename === currentFilename ? " active" : "";
           const draftBadge = p.draft ? '<span class="badge-draft">草稿</span>' : "";
           const cat = (p.categories || []).join(" / ");
+          const toggleLabel = p.draft ? "上线" : "转草稿";
+          const nextDraft = p.draft ? "0" : "1";
           return (
-            '<button type="button" class="post-item' + active + '" data-name="' + escHtml(p.filename) + '">' +
+            '<div class="post-item' + active + '" role="button" tabindex="0" data-name="' + escHtml(p.filename) + '">' +
             '<span class="post-item-title">' + escHtml(p.title) + "</span>" +
             '<span class="post-item-meta">' + draftBadge +
             "<span>" + escHtml((p.date || "").slice(0, 10)) + "</span>" +
             (cat ? "<span>· " + escHtml(cat) + "</span>" : "") +
-            "</span></button>"
+            '<button type="button" class="post-draft-btn' + (p.draft ? " pub" : "") + '" data-toggle-draft="' + nextDraft + '" data-draft-file="' + escHtml(p.filename) + '">' + toggleLabel + "</button>" +
+            "</span></div>"
           );
         })
         .join("");
       postListEl.querySelectorAll(".post-item").forEach((btn) => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", (e) => {
+          if (e.target.closest("[data-toggle-draft]")) return;
           const name = btn.getAttribute("data-name");
           if (dirty && !confirm("当前改动尚未保存，确定切换文章？")) return;
           loadPost(name);
+        });
+        btn.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            if (e.target.closest("[data-toggle-draft]")) return;
+            e.preventDefault();
+            btn.click();
+          }
+        });
+      });
+      postListEl.querySelectorAll("[data-toggle-draft]").forEach((tbtn) => {
+        tbtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const fname = tbtn.getAttribute("data-draft-file");
+          const toDraft = tbtn.getAttribute("data-toggle-draft") === "1";
+          try {
+            tbtn.disabled = true;
+            const res = await apiPostJson("/admin/api/post/draft", { filename: fname, draft: toDraft });
+            toast(toDraft ? "已移入草稿箱（发布主站后隐藏）" : "已恢复为正式文章（发布主站后上线）", "ok");
+            if (!currentIsNew && currentFilename === fname) {
+              fDraft.checked = Boolean(res.meta && res.meta.draft);
+              updateMetaSummary();
+            }
+            await loadPosts();
+            refreshStatus();
+          } catch (err) {
+            toast(err.message, "err");
+          } finally {
+            tbtn.disabled = false;
+          }
         });
       });
     }
@@ -1479,12 +1526,14 @@
         const sslCls = d.ssl && d.ssl.days_left !== null && d.ssl.days_left < 20 ? "warn" : "ok";
         const b = d.blog || {};
         const rt = d.runtime || {};
+        const ab = d.auto_backup || {};
         document.getElementById("srv-info").innerHTML = [
           ["HTTPS 证书 (" + ((d.ssl && d.ssl.domain) || "-") + ")", '<span class="status-pill ' + sslCls + '">' + escHtml(sslDays) + "</span>"],
           ["累计流量 (入 / 出)", escHtml(d.net.rx_gb + " GB / " + d.net.tx_gb + " GB")],
           ["运行环境", escHtml("Node " + rt.node + " · Python " + rt.python)],
-          ["博客文章 / 评论 / 总阅读", escHtml((b.posts || 0) + " 篇 · " + (b.comments || 0) + " 条 · " + (b.total_views || 0) + " 次")],
+          ["博客文章 / 草稿 / 评论 / 总阅读", escHtml((b.posts || 0) + " 篇 · " + (b.drafts || 0) + " 草稿 · " + (b.comments || 0) + " 条 · " + (b.total_views || 0) + " 次")],
           ["SQLite 数据库体积", escHtml((b.db_kb || 0) + " KB")],
+          ["每周自动备份", escHtml(ab.count ? (ab.count + " 份（最新 " + ab.latest_at + " · " + ab.latest_kb + " KB）") : "暂无快照")],
         ]
           .map((pair) => '<div class="srv-row"><span class="muted">' + escHtml(pair[0]) + "</span><strong>" + pair[1] + "</strong></div>")
           .join("");

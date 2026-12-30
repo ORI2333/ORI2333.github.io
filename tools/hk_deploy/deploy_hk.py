@@ -242,7 +242,7 @@ def npm_executable() -> str:
 def deploy_admin_service(ssh_base: list[str], remote: str) -> None:
     admin_source = REPO_ROOT / "tools" / "hk_deploy"
     remote_dir = "/opt/ori-blog-admin"
-    py_files = ["admin_server.py", "admin_studio.py"]
+    py_files = ["admin_server.py", "admin_studio.py", "backup_blog.py"]
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Path(tmp) / "admin_bundle"
         bundle.mkdir()
@@ -481,6 +481,7 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
     if latest_post:
         latest_html = (
             f'<a class="latest-strip" href="{html.escape(latest_post["href"], quote=True)}">'
+            '<span class="latest-dot" aria-hidden="true"></span>'
             '<span class="latest-tag">NEW</span>'
             f'<span class="latest-title">{html.escape(latest_post["title"])}</span>'
             f'<span class="latest-date">{html.escape(latest_post.get("date", ""))}</span>'
@@ -953,6 +954,20 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
     .latest-strip:hover {{
       transform: translateY(-2px);
       background: var(--glass-strong);
+    }}
+    .latest-dot {{
+      flex: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #4cd964;
+      box-shadow: 0 0 0 0 rgba(76, 217, 100, .7);
+      animation: ori-latest-pulse 2.2s ease-out infinite;
+    }}
+    @keyframes ori-latest-pulse {{
+      0% {{ box-shadow: 0 0 0 0 rgba(76, 217, 100, .65); }}
+      70% {{ box-shadow: 0 0 0 8px rgba(76, 217, 100, 0); }}
+      100% {{ box-shadow: 0 0 0 0 rgba(76, 217, 100, 0); }}
     }}
     .latest-tag {{
       flex: none;

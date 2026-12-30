@@ -153,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/password":
             if not self.require_login():
                 return
-            self.send_html(password_page())
+            self.send_html(password_page(csrf_token=self.csrf_token()))
             return
         if path == "/admin/article":
             if not self.require_login():
@@ -259,10 +259,12 @@ class Handler(BaseHTTPRequestHandler):
                 db_kb = round(DB_PATH.stat().st_size / 1024, 1) if DB_PATH.exists() else 0.0
                 data["blog"] = {
                     "posts": len(list(studio.posts_dir().glob("*.md"))) if studio.posts_dir().exists() else 0,
+                    "drafts": len(list(studio.drafts_dir().glob("*.md"))) if studio.drafts_dir().exists() else 0,
                     "comments": cm_cnt,
                     "total_views": vw_sum,
                     "db_kb": db_kb,
                 }
+                data["auto_backup"] = studio.get_auto_backup_summary()
                 self.send_json(data)
                 return
             if path == "/admin/api/status":
@@ -354,6 +356,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/admin/logout":
             token = session_token(self)
+            expected = self.csrf_token()
+            provided = form.get("csrf_token", "")
+            if token and expected and not hmac.compare_digest(expected, provided):
+                self.send_text("CSRF 校验失败", status=HTTPStatus.FORBIDDEN)
+                return
             if token:
                 delete_session(token)
             self.send_response(HTTPStatus.SEE_OTHER)
@@ -364,20 +371,25 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin/password":
             if not self.require_login():
                 return
+            expected = self.csrf_token()
+            provided = form.get("csrf_token", "")
+            if not expected or not hmac.compare_digest(expected, provided):
+                self.send_html(password_page("CSRF 校验失败，请刷新页面重试。", csrf_token=expected), status=HTTPStatus.FORBIDDEN)
+                return
             old = form.get("old_password", "")
             new = form.get("new_password", "")
             confirm = form.get("confirm_password", "")
             if new != confirm:
-                self.send_html(password_page("两次输入的新密码不一致。"), status=HTTPStatus.BAD_REQUEST)
+                self.send_html(password_page("两次输入的新密码不一致。", csrf_token=expected), status=HTTPStatus.BAD_REQUEST)
                 return
             if len(new) < 10:
-                self.send_html(password_page("新密码至少 10 位。"), status=HTTPStatus.BAD_REQUEST)
+                self.send_html(password_page("新密码至少 10 位。", csrf_token=expected), status=HTTPStatus.BAD_REQUEST)
                 return
             if not verify_user("admin", old):
-                self.send_html(password_page("旧密码不正确。"), status=HTTPStatus.UNAUTHORIZED)
+                self.send_html(password_page("旧密码不正确。", csrf_token=expected), status=HTTPStatus.UNAUTHORIZED)
                 return
             set_password("admin", new)
-            self.send_html(password_page("密码已修改。"))
+            self.send_html(password_page("密码已修改，请重新登录。"))
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -391,6 +403,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/admin/api/post/delete":
                 payload = json.loads(raw.decode("utf-8"))
                 self.send_json(studio.delete_post(str(payload.get("filename") or "")))
+                return
+            if path == "/admin/api/post/draft":
+                payload = json.loads(raw.decode("utf-8"))
+                self.send_json(studio.set_post_draft(str(payload.get("filename") or ""), bool(payload.get("draft", False))))
                 return
             if path == "/admin/api/upload/md":
                 fields, files = studio.parse_multipart(self.headers.get("Content-Type", ""), raw)
@@ -507,7 +523,11 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def read_body(self) -> bytes:
-        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw_len = self.headers.get("Content-Length", "0") or "0"
+        try:
+            length = int(raw_len)
+        except ValueError:
+            raise ValueError("无效的 Content-Length 请求头。")
         if length < 0 or length > MAX_BODY_BYTES:
             raise ValueError("请求体过大（上限 20 MB）。")
         return self.rfile.read(length)
@@ -968,12 +988,14 @@ def b64decode(value: str) -> bytes:
 
 
 def client_ip(handler: BaseHTTPRequestHandler) -> str:
-    forwarded = handler.headers.get("X-Forwarded-For", "")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()
-    real = handler.headers.get("X-Real-IP", "")
+    # Prefer X-Real-IP (overwritten by Nginx using verified Cloudflare real_ip),
+    # never blindly trust the attacker-controlled leftmost X-Forwarded-For entry.
+    real = handler.headers.get("X-Real-IP", "").strip()
     if real:
-        return real.strip()
+        return real
+    forwarded = handler.headers.get("X-Forwarded-For", "").strip()
+    if forwarded:
+        return forwarded.rsplit(",", 1)[-1].strip()
     return handler.client_address[0]
 
 
@@ -1947,7 +1969,7 @@ def login_page(message: str = "") -> str:
     )
 
 
-def password_page(message: str = "") -> str:
+def password_page(message: str = "", csrf_token: str = "") -> str:
     alert = f'<p class="alert ok">{escape(message)}</p>' if message else ""
     return layout(
         "修改密码",
@@ -1958,6 +1980,7 @@ def password_page(message: str = "") -> str:
           <p class="muted" style="margin:0 0 16px;">密码至少 10 位，修改后当前会话会失效，请重新登录。</p>
           {alert}
           <form method="post" action="/admin/password">
+            <input type="hidden" name="csrf_token" value="{escape(csrf_token)}">
             <label>旧密码<input name="old_password" type="password" autocomplete="current-password"></label>
             <label>新密码<input name="new_password" type="password" autocomplete="new-password"></label>
             <label>确认新密码<input name="confirm_password" type="password" autocomplete="new-password"></label>
@@ -1966,6 +1989,7 @@ def password_page(message: str = "") -> str:
         </section>
         """,
         active="password",
+        csrf_token=csrf_token,
     )
 
 
@@ -1983,9 +2007,13 @@ def asset_url(name: str) -> str:
     return f"/admin/assets/{name}?v={ver}"
 
 
-def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
+def layout(title: str, body: str, head: str = "", active: str = "stats", csrf_token: str = "") -> str:
     def cls(name: str) -> str:
         return "dock-item active" if active == name else "dock-item"
+    if not csrf_token:
+        m = re.search(r'name="ori-csrf"\s+content="([^"]*)"', head or "")
+        if m:
+            csrf_token = m.group(1)
 
     return base_page(
         title,
@@ -2000,6 +2028,7 @@ def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
               </div>
             </a>
             <div class="ori-topbar-right">
+              <span id="ori-top-sync-badge" class="ori-top-pill" hidden></span>
               <span class="ori-top-pill ori-top-page-tag">{escape(title)}</span>
               <button type="button" class="ori-top-pill" data-theme-toggle aria-label="切换主题" title="切换深浅玻璃">
                 {svg_icon("sun")}{svg_icon("moon")}
@@ -2021,6 +2050,7 @@ def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
             <a class="dock-item" href="/blog/" target="_blank" rel="noreferrer" aria-label="查看主站">{svg_icon("globe")}<span class="dock-tip">主站</span></a>
             <button type="button" class="dock-item" data-theme-toggle aria-label="切换深浅模式">{svg_icon("sun")}{svg_icon("moon")}<span class="dock-tip">主题</span></button>
             <form class="dock-form" method="post" action="/admin/logout">
+              <input type="hidden" name="csrf_token" value="{escape(csrf_token)}">
               <button type="submit" class="dock-item danger" aria-label="退出登录">{svg_icon("logout")}<span class="dock-tip">退出</span></button>
             </form>
           </div>

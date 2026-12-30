@@ -29,12 +29,14 @@ SOURCE_REPO = Path(os.environ.get("ORI_BLOG_SOURCE_DIR", "/srv/ori-blog-source")
 WEB_ROOT = Path(os.environ.get("ORI_BLOG_WEB_ROOT", "/var/www/ori2333-blog"))
 TRASH_DIR = Path(os.environ.get("ORI_BLOG_TRASH_DIR", "/var/lib/ori-blog-admin/trash"))
 BACKUP_DIR = Path(os.environ.get("ORI_BLOG_BACKUP_DIR", "/var/lib/ori-blog-admin/config-backups"))
+AUTO_BACKUP_DIR = Path(os.environ.get("ORI_BLOG_AUTO_BACKUP_DIR", "/var/lib/ori-blog-admin/backups"))
 STATE_PATH = Path(os.environ.get("ORI_BLOG_STATE_PATH", "/var/lib/ori-blog-admin/studio-state.json"))
 
 SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 MAX_MD_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif"}
+# SVG intentionally excluded to avoid stored XSS on same-origin image hosting
+ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
 
 SETTINGS_ALLOWLIST: dict[str, dict[str, str]] = {
     "_config.yml": {
@@ -80,6 +82,22 @@ def posts_dir() -> Path:
     return SOURCE_REPO / "source" / "_posts"
 
 
+def drafts_dir() -> Path:
+    return SOURCE_REPO / "source" / "_drafts"
+
+
+def _locate_post_path(raw_name: str) -> tuple[str, Path, bool]:
+    """Locate a post in source/_posts or source/_drafts. Returns (safe_name, path, is_in_drafts)."""
+    name = safe_post_filename(raw_name)
+    pub_path = posts_dir() / name
+    if pub_path.exists() and pub_path.is_file():
+        return name, pub_path, False
+    draft_path = drafts_dir() / name
+    if draft_path.exists() and draft_path.is_file():
+        return name, draft_path, True
+    raise FileNotFoundError(f"文章不存在：{name}")
+
+
 def images_dir() -> Path:
     return SOURCE_REPO / "source" / "images" / "posts"
 
@@ -108,10 +126,18 @@ def load_studio_state() -> dict[str, Any]:
 
 def save_studio_state(**updates: Any) -> None:
     STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(STATE_PATH.parent, 0o700)
+    except OSError:
+        pass
     state = load_studio_state()
     state.update(updates)
     tmp = STATE_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
     os.replace(tmp, STATE_PATH)
 
 
@@ -327,44 +353,46 @@ def extract_known_meta(raw_meta: dict[str, Any], filename: str) -> tuple[dict[st
 
 
 def list_posts() -> list[dict[str, Any]]:
-    if not posts_dir().exists():
-        return []
     items: list[dict[str, Any]] = []
-    for path in posts_dir().glob("*.md"):
-        if not path.is_file():
+    for folder, in_drafts in ((posts_dir(), False), (drafts_dir(), True)):
+        if not folder.exists():
             continue
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        raw_meta, body, has_fm = split_front_matter(text)
-        meta, _ = extract_known_meta(raw_meta, path.name)
-        stat = path.stat()
-        items.append(
-            {
-                "filename": path.name,
-                "title": meta["title"],
-                "date": meta["date"],
-                "updated": meta["updated"],
-                "tags": meta["tags"],
-                "categories": meta["categories"],
-                "draft": meta["draft"],
-                "cover": meta["cover"],
-                "has_front_matter": has_fm,
-                "size": stat.st_size,
-                "words": len(body.strip()),
-                "mtime": int(stat.st_mtime),
-            }
-        )
+        for path in folder.glob("*.md"):
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+            raw_meta, body, has_fm = split_front_matter(text)
+            meta, _ = extract_known_meta(raw_meta, path.name)
+            is_draft = True if in_drafts else bool(meta["draft"])
+            stat = path.stat()
+            items.append(
+                {
+                    "filename": path.name,
+                    "title": meta["title"],
+                    "date": meta["date"],
+                    "updated": meta["updated"],
+                    "tags": meta["tags"],
+                    "categories": meta["categories"],
+                    "draft": is_draft,
+                    "in_drafts": in_drafts,
+                    "cover": meta["cover"],
+                    "has_front_matter": has_fm,
+                    "size": stat.st_size,
+                    "words": len(body.strip()),
+                    "mtime": int(stat.st_mtime),
+                }
+            )
     items.sort(key=lambda item: (item["date"] or "", item["mtime"]), reverse=True)
     return items
 
 
 def read_post(raw_name: str) -> dict[str, Any]:
-    name = safe_post_filename(raw_name)
-    path = posts_dir() / name
-    if not path.exists() or not path.is_file():
-        raise FileNotFoundError(f"文章不存在：{name}")
+    name, path, in_drafts = _locate_post_path(raw_name)
     raw_text = path.read_text(encoding="utf-8-sig", errors="replace")
     raw_meta, body, has_fm = split_front_matter(raw_text)
     meta, extra = extract_known_meta(raw_meta, name)
+    if in_drafts:
+        meta["draft"] = True
     return {
         "filename": name,
         "meta": meta,
@@ -372,11 +400,11 @@ def read_post(raw_name: str) -> dict[str, Any]:
         "body": body,
         "raw": raw_text,
         "has_front_matter": has_fm,
+        "in_drafts": in_drafts,
     }
 
 
 def save_post(payload: dict[str, Any]) -> dict[str, Any]:
-    posts_dir().mkdir(parents=True, exist_ok=True)
     raw_filename = str(payload.get("filename") or "").strip()
     old_filename = str(payload.get("old_filename") or "").strip()
     meta_in = payload.get("meta") or {}
@@ -389,16 +417,20 @@ def save_post(payload: dict[str, Any]) -> dict[str, Any]:
     date_str = format_date_field(meta_in.get("date")) or now_shanghai_str()
     meta_in = dict(meta_in)
     meta_in["date"] = date_str
+    is_draft = bool(meta_in.get("draft", False))
 
     if not raw_filename:
         date_prefix = date_str[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", date_str) else dt.datetime.now(SHANGHAI_TZ).strftime("%Y-%m-%d")
         slug = re.sub(r'[\\/:*?"<>|\s]+', "-", title).strip("-.")
         raw_filename = f"{date_prefix}-{slug or 'post'}.md"
     filename = safe_post_filename(raw_filename)
-    target = posts_dir() / filename
+    dest_dir = drafts_dir() if is_draft else posts_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / filename
 
     is_new = bool(payload.get("is_new", False))
-    if is_new and target.exists() and not payload.get("overwrite", False):
+    other_existing = (posts_dir() if is_draft else drafts_dir()) / filename
+    if is_new and (target.exists() or other_existing.exists()) and not payload.get("overwrite", False):
         raise FileExistsError(f"已存在同名文件：{filename}")
 
     body = str(payload.get("body") or "")
@@ -407,23 +439,51 @@ def save_post(payload: dict[str, Any]) -> dict[str, Any]:
     tmp.write_text(content, encoding="utf-8")
     os.replace(tmp, target)
 
+    # Remove stale counterpart if draft status changed on the same filename
+    if not is_new and other_existing.exists() and other_existing.resolve() != target.resolve():
+        other_existing.unlink(missing_ok=True)
+
     if old_filename:
         old_safe = safe_post_filename(old_filename)
         if old_safe != filename:
-            old_path = posts_dir() / old_safe
-            if old_path.exists():
-                TRASH_DIR.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(old_path), str(TRASH_DIR / f"{dt.datetime.now(SHANGHAI_TZ).strftime('%Y%m%d-%H%M%S')}-rename-{old_safe}"))
+            for folder in (posts_dir(), drafts_dir()):
+                old_path = folder / old_safe
+                if old_path.exists():
+                    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.chmod(TRASH_DIR, 0o700)
+                    except OSError:
+                        pass
+                    shutil.move(str(old_path), str(TRASH_DIR / f"{dt.datetime.now(SHANGHAI_TZ).strftime('%Y%m%d-%H%M%S')}-rename-{old_safe}"))
 
     return read_post(filename)
 
 
+def set_post_draft(raw_name: str, draft: bool) -> dict[str, Any]:
+    name, src_path, in_drafts = _locate_post_path(raw_name)
+    raw_text = src_path.read_text(encoding="utf-8-sig", errors="replace")
+    raw_meta, body, _has_fm = split_front_matter(raw_text)
+    meta, extra = extract_known_meta(raw_meta, name)
+    meta["draft"] = bool(draft)
+    dest_dir = drafts_dir() if draft else posts_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / name
+    content = serialize_post(meta, body, extra=extra)
+    tmp = dest_path.with_suffix(".md.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, dest_path)
+    if src_path.resolve() != dest_path.resolve() and src_path.exists():
+        src_path.unlink(missing_ok=True)
+    return read_post(name)
+
+
 def delete_post(raw_name: str) -> dict[str, Any]:
-    name = safe_post_filename(raw_name)
-    path = posts_dir() / name
-    if not path.exists() or not path.is_file():
-        raise FileNotFoundError(f"文章不存在：{name}")
+    name, path, _in_drafts = _locate_post_path(raw_name)
     TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(TRASH_DIR, 0o700)
+    except OSError:
+        pass
     stamp = dt.datetime.now(SHANGHAI_TZ).strftime("%Y%m%d-%H%M%S")
     dest = TRASH_DIR / f"{stamp}-{name}"
     shutil.move(str(path), str(dest))
@@ -559,10 +619,26 @@ def save_uploaded_md(filename: str, content_bytes: bytes, overwrite: bool = Fals
     return read_post(name)
 
 
+def _validate_image_magic(ext: str, data: bytes) -> None:
+    if len(data) < 12:
+        raise ValueError("图片文件内容异常或过小。")
+    if ext == ".png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("PNG 文件头校验失败。")
+    if ext in {".jpg", ".jpeg"} and not data.startswith(b"\xff\xd8\xff"):
+        raise ValueError("JPEG 文件头校验失败。")
+    if ext == ".gif" and not (data.startswith(b"GIF87a") or data.startswith(b"GIF89a")):
+        raise ValueError("GIF 文件头校验失败。")
+    if ext == ".webp" and not (data.startswith(b"RIFF") and data[8:12] == b"WEBP"):
+        raise ValueError("WEBP 文件头校验失败。")
+    if ext == ".avif" and data[4:8] != b"ftyp":
+        raise ValueError("AVIF 文件头校验失败。")
+
+
 def save_uploaded_image(filename: str, content_bytes: bytes) -> dict[str, Any]:
     if len(content_bytes) > MAX_IMAGE_BYTES:
         raise ValueError("图片超过 10 MB 限制。")
     safe_name = sanitize_image_filename(filename)
+    _validate_image_magic(Path(safe_name).suffix.lower(), content_bytes)
     images_dir().mkdir(parents=True, exist_ok=True)
     target = (images_dir() / safe_name).resolve()
     if target.parent != images_dir().resolve():
@@ -574,6 +650,20 @@ def save_uploaded_image(filename: str, content_bytes: bytes) -> dict[str, Any]:
         "url": url,
         "markdown": f"![{Path(filename).stem}]({url})",
         "size": len(content_bytes),
+    }
+
+
+def get_auto_backup_summary() -> dict[str, Any]:
+    if not AUTO_BACKUP_DIR.exists():
+        return {"count": 0, "latest_at": "-", "latest_kb": 0.0}
+    files = sorted(AUTO_BACKUP_DIR.glob("ori-blog-backup-*.tar.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not files:
+        return {"count": 0, "latest_at": "-", "latest_kb": 0.0}
+    st = files[0].stat()
+    return {
+        "count": len(files),
+        "latest_at": dt.datetime.fromtimestamp(st.st_mtime, tz=SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M"),
+        "latest_kb": round(st.st_size / 1024, 1),
     }
 
 
@@ -701,10 +791,12 @@ def git_status_info() -> dict[str, Any]:
         "changed_files": changed_files[:80],
         "ahead": ahead,
         "behind": behind,
+        "unsynced_total": len(changed_files) + ahead,
         "head_hash": head_parts[0],
         "head_subject": head_parts[1] if len(head_parts) > 1 else "",
         "head_date": head_parts[2] if len(head_parts) > 2 else "",
         "post_count": len(list(posts_dir().glob("*.md"))) if posts_dir().exists() else 0,
+        "draft_count": len(list(drafts_dir().glob("*.md"))) if drafts_dir().exists() else 0,
         "state": load_studio_state(),
         "job": get_job_snapshot(),
     }
@@ -799,8 +891,12 @@ def execute_sync_github(commit_message: str = "") -> str:
 
     append_job_log("1/4 检查工作区变更...")
     run_cmd(["git", "add", "-A"], log_fn=append_job_log)
-    # Never commit generated build artifacts
-    run_cmd(["git", "reset", "--", "public", "db.json", ".deploy_git"], check=False, log_fn=append_job_log)
+    # Never commit generated build artifacts or sensitive runtime files
+    run_cmd(
+        ["git", "reset", "--", "public", "db.json", ".deploy_git", ".env", "*.sqlite3", "*.sqlite3-wal", "*.sqlite3-shm", "*.pem", "*.key", "*.tar.gz", "*.bak"],
+        check=False,
+        log_fn=append_job_log,
+    )
     diff_check = run_cmd(["git", "diff", "--cached", "--quiet"], check=False)
     committed = False
     if diff_check.returncode != 0:
