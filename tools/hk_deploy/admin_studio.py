@@ -764,3 +764,209 @@ def execute_pull_github() -> str:
 
 def csrf_token_for_session(session_token: str) -> str:
     return hashlib.sha256(f"ori-csrf:{session_token}".encode("utf-8")).hexdigest()[:32]
+
+
+def _load_yaml_dict(rel: str) -> dict[str, Any]:
+    path = SOURCE_REPO / rel
+    if not path.exists():
+        return {}
+    if yaml is None:
+        raise RuntimeError("服务器缺少 PyYAML。")
+    data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    return data if isinstance(data, dict) else {}
+
+
+def _load_json_dict(rel: str) -> dict[str, Any]:
+    path = SOURCE_REPO / rel
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    return data if isinstance(data, dict) else {}
+
+
+def _backup_and_write(rel: str, content: str) -> None:
+    target = SOURCE_REPO / rel
+    if target.exists():
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now(SHANGHAI_TZ).strftime("%Y%m%d-%H%M%S")
+        shutil.copy2(target, BACKUP_DIR / f"{stamp}-{rel.replace('/', '__')}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def _dump_yaml(data: dict[str, Any]) -> str:
+    if yaml is None:
+        raise RuntimeError("服务器缺少 PyYAML。")
+    return yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=False, width=4096)
+
+
+def get_visual_settings() -> dict[str, Any]:
+    hexo = _load_yaml_dict("_config.yml")
+    theme = _load_yaml_dict("_config.kratos-rebirth.yml")
+    gw = _load_json_dict("tools/hk_deploy/hk_deploy.config.json")
+    img = theme.get("image") if isinstance(theme.get("image"), dict) else {}
+    banner = img.get("banner") if isinstance(img.get("banner"), dict) else {}
+    bg = img.get("background") if isinstance(img.get("background"), dict) else {}
+    nav = theme.get("nav") if isinstance(theme.get("nav"), dict) else {}
+    sidebar = theme.get("sidebar") if isinstance(theme.get("sidebar"), dict) else {}
+    posts_cfg = theme.get("posts") if isinstance(theme.get("posts"), dict) else {}
+    footer = theme.get("footer") if isinstance(theme.get("footer"), dict) else {}
+    comps = footer.get("components") if isinstance(footer.get("components"), dict) else {}
+    uptime = comps.get("uptime") if isinstance(comps.get("uptime"), dict) else {}
+    idx_gen = hexo.get("index_generator") if isinstance(hexo.get("index_generator"), dict) else {}
+    search_cfg = theme.get("search") if isinstance(theme.get("search"), dict) else {}
+
+    nav_items = []
+    for item in (nav.get("items") or []):
+        if isinstance(item, dict):
+            nav_items.append({
+                "label": str(item.get("label") or ""),
+                "icon": str(item.get("icon") or "circle"),
+                "url": str(item.get("url") or "/"),
+            })
+
+    return {
+        "hexo": {
+            "title": str(hexo.get("title") or ""),
+            "subtitle": str(hexo.get("subtitle") or ""),
+            "description": str(hexo.get("description") or ""),
+            "author": str(hexo.get("author") or ""),
+            "language": str(hexo.get("language") or "zh-CN"),
+            "url": str(hexo.get("url") or ""),
+            "per_page": int(hexo.get("per_page") or 10),
+            "order_by": str(idx_gen.get("order_by") or "-date"),
+            "updated_option": str(hexo.get("updated_option") or "date"),
+            "render_drafts": bool(hexo.get("render_drafts", False)),
+            "default_category": str(hexo.get("default_category") or "uncategorized"),
+        },
+        "theme": {
+            "avatar": str(img.get("avatar") or ""),
+            "banner_light": str(banner.get("light") or ""),
+            "banner_dark": str(banner.get("dark") or ""),
+            "bg_light": str(bg.get("light") or ""),
+            "bg_dark": str(bg.get("dark") or ""),
+            "favicon": str(img.get("favicon") or ""),
+            "default_cover": str(posts_cfg.get("default_cover") or ""),
+            "uptime_since": str(uptime.get("since") or ""),
+            "uptime_text": str(uptime.get("text") or "本站已运行"),
+            "nav_auto_hide": bool(nav.get("auto_hide", True)),
+            "nav_items": nav_items,
+            "sidebar_widgets": [str(w) for w in (sidebar.get("widgets") or [])],
+            "search_enabled": bool(search_cfg.get("includes")),
+        },
+        "gateway": {
+            "publicUrl": str(gw.get("publicUrl") or ""),
+            "hkBlogPath": str(gw.get("hkBlogPath") or "/blog/"),
+            "edgeOneUrl": str(gw.get("edgeOneUrl") or ""),
+            "githubPagesUrl": str(gw.get("githubPagesUrl") or ""),
+            "nginxServerName": str(gw.get("nginxServerName") or ""),
+        },
+    }
+
+
+def save_visual_settings(payload: dict[str, Any]) -> dict[str, Any]:
+    changed: list[str] = []
+
+    if isinstance(payload.get("hexo"), dict):
+        h_in = payload["hexo"]
+        hexo = _load_yaml_dict("_config.yml")
+        title = str(h_in.get("title") or "").strip()
+        if not title:
+            raise ValueError("站点标题不能为空。")
+        per_page = int(h_in.get("per_page") or 10)
+        if not (1 <= per_page <= 50):
+            raise ValueError("每页文章数需在 1~50 之间。")
+        updated_opt = str(h_in.get("updated_option") or "date").strip()
+        if updated_opt not in {"date", "mtime", "empty"}:
+            raise ValueError("updated_option 仅支持 date / mtime / empty。")
+        hexo["title"] = title
+        hexo["subtitle"] = str(h_in.get("subtitle") or "")
+        hexo["description"] = str(h_in.get("description") or "")
+        hexo["author"] = str(h_in.get("author") or "").strip()
+        hexo["language"] = str(h_in.get("language") or "zh-CN").strip()
+        hexo["per_page"] = per_page
+        hexo["updated_option"] = updated_opt
+        hexo["render_drafts"] = bool(h_in.get("render_drafts", False))
+        hexo["default_category"] = str(h_in.get("default_category") or "uncategorized").strip() or "uncategorized"
+        if isinstance(hexo.get("index_generator"), dict):
+            hexo["index_generator"]["per_page"] = per_page
+            hexo["index_generator"]["order_by"] = str(h_in.get("order_by") or "-date").strip()
+        _backup_and_write("_config.yml", _dump_yaml(hexo))
+        changed.append("_config.yml")
+
+    if isinstance(payload.get("theme"), dict):
+        t_in = payload["theme"]
+        theme = _load_yaml_dict("_config.kratos-rebirth.yml")
+        img = theme.setdefault("image", {})
+        if not isinstance(img, dict):
+            img = {}
+            theme["image"] = img
+        for field in ("avatar", "favicon"):
+            if field in t_in:
+                img[field] = str(t_in.get(field) or "").strip()
+        banner = img.setdefault("banner", {})
+        if isinstance(banner, dict):
+            if "banner_light" in t_in:
+                banner["light"] = str(t_in.get("banner_light") or "").strip()
+            if "banner_dark" in t_in:
+                banner["dark"] = str(t_in.get("banner_dark") or "").strip()
+        bg = img.setdefault("background", {})
+        if isinstance(bg, dict):
+            if "bg_light" in t_in:
+                bg["light"] = str(t_in.get("bg_light") or "").strip()
+            if "bg_dark" in t_in:
+                bg["dark"] = str(t_in.get("bg_dark") or "").strip()
+        posts_cfg = theme.setdefault("posts", {})
+        if isinstance(posts_cfg, dict) and "default_cover" in t_in:
+            posts_cfg["default_cover"] = str(t_in.get("default_cover") or "").strip()
+        footer = theme.setdefault("footer", {})
+        if isinstance(footer, dict):
+            comps = footer.setdefault("components", {})
+            if isinstance(comps, dict):
+                uptime = comps.setdefault("uptime", {})
+                if isinstance(uptime, dict):
+                    if "uptime_since" in t_in:
+                        uptime["since"] = str(t_in.get("uptime_since") or "").strip()
+                    if "uptime_text" in t_in:
+                        uptime["text"] = str(t_in.get("uptime_text") or "").strip()
+        nav = theme.setdefault("nav", {})
+        if isinstance(nav, dict):
+            if "nav_auto_hide" in t_in:
+                nav["auto_hide"] = bool(t_in.get("nav_auto_hide", True))
+            if isinstance(t_in.get("nav_items"), list):
+                cleaned_nav = []
+                for item in t_in["nav_items"]:
+                    if not isinstance(item, dict):
+                        continue
+                    label = str(item.get("label") or "").strip()
+                    url = str(item.get("url") or "").strip()
+                    icon = str(item.get("icon") or "circle").strip() or "circle"
+                    if label and url:
+                        cleaned_nav.append({"label": label, "icon": icon, "url": url})
+                if cleaned_nav:
+                    nav["items"] = cleaned_nav
+        if isinstance(t_in.get("sidebar_widgets"), list):
+            allowed_widgets = {"about", "splitter", "toc", "category", "tagcloud", "posts"}
+            theme.setdefault("sidebar", {})
+            if isinstance(theme["sidebar"], dict):
+                theme["sidebar"]["widgets"] = [str(w) for w in t_in["sidebar_widgets"] if str(w) in allowed_widgets]
+        _backup_and_write("_config.kratos-rebirth.yml", _dump_yaml(theme))
+        changed.append("_config.kratos-rebirth.yml")
+
+    if isinstance(payload.get("gateway"), dict):
+        g_in = payload["gateway"]
+        gw = _load_json_dict("tools/hk_deploy/hk_deploy.config.json")
+        for key in ("publicUrl", "hkBlogPath", "edgeOneUrl", "githubPagesUrl", "nginxServerName"):
+            if key in g_in:
+                val = str(g_in.get(key) or "").strip()
+                if val:
+                    gw[key] = val
+        _backup_and_write(
+            "tools/hk_deploy/hk_deploy.config.json",
+            json.dumps(gw, ensure_ascii=False, indent=2) + "\n",
+        )
+        changed.append("tools/hk_deploy/hk_deploy.config.json")
+
+    return {"saved_at": now_shanghai_str(), "files": changed}

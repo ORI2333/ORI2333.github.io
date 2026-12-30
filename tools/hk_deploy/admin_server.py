@@ -99,6 +99,37 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/recommend":
             self.send_json(recommend_for_ip(client_ip(self)))
             return
+        if path == "/api/views":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            opts = get_site_options()
+            if not opts["views_enabled"]:
+                self.send_json({"enabled": False, "views": 0})
+                return
+            post_path = normalize_interaction_path(query.get("path", [""])[0])
+            self.send_json({"enabled": True, "path": post_path, "views": get_view_count(post_path)})
+            return
+        if path == "/api/views/batch":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            opts = get_site_options()
+            if not opts["views_enabled"]:
+                self.send_json({"enabled": False, "counts": {}})
+                return
+            raw_paths = query.get("paths", [""])[0]
+            paths = [p.strip() for p in raw_paths.split(",") if p.strip()][:80]
+            self.send_json({"enabled": True, "counts": get_views_batch(paths)})
+            return
+        if path == "/api/comments":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            opts = get_site_options()
+            post_path = normalize_interaction_path(query.get("path", [""])[0])
+            items = list_public_comments(post_path) if opts["comments_enabled"] else []
+            self.send_json({
+                "enabled": opts["comments_enabled"],
+                "moderation": opts["comments_moderation"],
+                "path": post_path,
+                "comments": items,
+            })
+            return
         if path in {"/admin", "/admin/"}:
             if not self.current_user():
                 self.send_html(login_page())
@@ -126,6 +157,11 @@ class Handler(BaseHTTPRequestHandler):
             if not self.require_login():
                 return
             self.send_html(settings_page(self.csrf_token()))
+            return
+        if path == "/admin/comments":
+            if not self.require_login():
+                return
+            self.send_html(comments_page(self.csrf_token()))
             return
         if path.startswith("/admin/api/"):
             if not self.current_user():
@@ -166,6 +202,18 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/admin/api/settings":
                 self.send_json({"settings": studio.list_settings()})
                 return
+            if path == "/admin/api/settings/visual":
+                data = studio.get_visual_settings()
+                data["interaction"] = get_site_options()
+                self.send_json(data)
+                return
+            if path == "/admin/api/comments":
+                status_filter = query.get("status", ["all"])[0]
+                self.send_json({"comments": list_admin_comments(status_filter), "options": get_site_options()})
+                return
+            if path == "/admin/api/interaction":
+                self.send_json(get_site_options())
+                return
             if path == "/admin/api/status":
                 self.send_json(studio.git_status_info())
                 return
@@ -182,6 +230,38 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/views":
+            try:
+                opts = get_site_options()
+                if not opts["views_enabled"]:
+                    self.send_json({"enabled": False, "views": 0})
+                    return
+                raw = self.read_body()
+                payload = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+                post_path = normalize_interaction_path(str(payload.get("path") or ""))
+                if not post_path:
+                    self.send_json({"error": "无效路径"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                count = increment_view(post_path)
+                self.send_json({"enabled": True, "path": post_path, "views": count})
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if path == "/api/comments":
+            try:
+                opts = get_site_options()
+                if not opts["comments_enabled"]:
+                    self.send_json({"error": "评论区已关闭"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                raw = self.read_body()
+                payload = json.loads(raw.decode("utf-8"))
+                result = add_comment(payload, client_ip(self), moderation=opts["comments_moderation"])
+                self.send_json(result, status=HTTPStatus.CREATED)
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
         if path.startswith("/admin/api/"):
             if not self.current_user():
                 self.send_json({"error": "未登录或登录已过期"}, status=HTTPStatus.UNAUTHORIZED)
@@ -272,6 +352,28 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/admin/api/settings":
                 payload = json.loads(raw.decode("utf-8"))
                 self.send_json(studio.save_setting(str(payload.get("key") or ""), str(payload.get("content") or "")))
+                return
+            if path == "/admin/api/settings/visual":
+                payload = json.loads(raw.decode("utf-8"))
+                if isinstance(payload.get("interaction"), dict):
+                    i_in = payload["interaction"]
+                    for k in ("views_enabled", "comments_enabled", "comments_moderation"):
+                        if k in i_in:
+                            set_site_option(k, "1" if i_in[k] else "0")
+                res = studio.save_visual_settings(payload)
+                res["interaction"] = get_site_options()
+                self.send_json(res)
+                return
+            if path == "/admin/api/interaction":
+                payload = json.loads(raw.decode("utf-8"))
+                for k in ("views_enabled", "comments_enabled", "comments_moderation"):
+                    if k in payload:
+                        set_site_option(k, "1" if payload[k] else "0")
+                self.send_json(get_site_options())
+                return
+            if path == "/admin/api/comments/action":
+                payload = json.loads(raw.decode("utf-8"))
+                self.send_json(admin_comment_action(payload))
                 return
             if path == "/admin/api/publish":
                 ok, msg = studio.start_background_job("publish", studio.execute_publish_main)
@@ -398,6 +500,28 @@ def init_db() -> None:
         conn.execute(
             "create table if not exists ip_cache (ip text primary key, address text not null, updated_at integer not null, country text not null default '', latitude real, longitude real)"
         )
+        conn.execute(
+            "create table if not exists post_views (path text primary key, views integer not null default 0, updated_at integer not null)"
+        )
+        conn.execute(
+            "create table if not exists comments ("
+            "id integer primary key autoincrement, "
+            "path text not null, "
+            "nickname text not null, "
+            "email text not null default '', "
+            "website text not null default '', "
+            "content text not null, "
+            "status text not null default 'approved', "
+            "is_admin integer not null default 0, "
+            "ip text not null default '', "
+            "created_at integer not null)"
+        )
+        conn.execute("create index if not exists idx_comments_path on comments(path, status, created_at)")
+        conn.execute(
+            "create table if not exists site_options (key text primary key, value text not null)"
+        )
+        for key, default_val in (("views_enabled", "1"), ("comments_enabled", "1"), ("comments_moderation", "0")):
+            conn.execute("insert or ignore into site_options (key, value) values (?, ?)", (key, default_val))
         columns = {row[1] for row in conn.execute("pragma table_info(ip_cache)")}
         for name, definition in (("country", "text not null default ''"), ("latitude", "real"), ("longitude", "real")):
             if name not in columns:
@@ -479,6 +603,200 @@ def user_for_session(token: str) -> str | None:
 def delete_session(token: str) -> None:
     with connect() as conn:
         conn.execute("delete from sessions where token_hash = ?", (hash_token(token),))
+
+
+def get_site_options() -> dict[str, bool]:
+    defaults = {"views_enabled": True, "comments_enabled": True, "comments_moderation": False}
+    with connect() as conn:
+        rows = conn.execute("select key, value from site_options").fetchall()
+    for row in rows:
+        if row["key"] in defaults:
+            defaults[row["key"]] = str(row["value"]) in {"1", "true", "True", "yes"}
+    return defaults
+
+
+def set_site_option(key: str, value: str) -> None:
+    if key not in {"views_enabled", "comments_enabled", "comments_moderation"}:
+        return
+    with connect() as conn:
+        conn.execute("insert or replace into site_options (key, value) values (?, ?)", (key, value))
+
+
+def normalize_interaction_path(raw: str) -> str:
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    parsed = urllib.parse.urlparse(value).path
+    path = urllib.parse.unquote(parsed or "/")
+    path = re.sub(r"/{2,}", "/", path)
+    if path.lower().startswith("/blog/"):
+        path = path[5:]
+    elif path.lower() == "/blog":
+        path = "/"
+    path = re.sub(r"/index\.html$", "/", path, flags=re.IGNORECASE)
+    if not path.startswith("/"):
+        path = "/" + path
+    if path != "/" and not path.endswith("/"):
+        path += "/"
+    if len(path) > 200:
+        path = path[:200]
+    return path
+
+
+def get_view_count(post_path: str) -> int:
+    if not post_path:
+        return 0
+    with connect() as conn:
+        row = conn.execute("select views from post_views where path = ?", (post_path,)).fetchone()
+    return int(row["views"]) if row else 0
+
+
+def increment_view(post_path: str) -> int:
+    now = int(time.time())
+    with connect() as conn:
+        conn.execute(
+            "insert into post_views (path, views, updated_at) values (?, 1, ?) "
+            "on conflict(path) do update set views = views + 1, updated_at = excluded.updated_at",
+            (post_path, now),
+        )
+        row = conn.execute("select views from post_views where path = ?", (post_path,)).fetchone()
+    return int(row["views"]) if row else 1
+
+
+def get_views_batch(paths: list[str]) -> dict[str, int]:
+    normed = [normalize_interaction_path(p) for p in paths]
+    normed = [p for p in normed if p]
+    if not normed:
+        return {}
+    placeholders = ",".join("?" for _ in normed)
+    with connect() as conn:
+        rows = conn.execute(
+            f"select path, views from post_views where path in ({placeholders})",
+            normed,
+        ).fetchall()
+    found = {row["path"]: int(row["views"]) for row in rows}
+    return {p: found.get(p, 0) for p in normed}
+
+
+def list_public_comments(post_path: str) -> list[dict[str, object]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "select id, path, nickname, website, content, is_admin, created_at "
+            "from comments where path = ? and status = 'approved' order by created_at asc, id asc",
+            (post_path,),
+        ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "nickname": str(r["nickname"]),
+            "website": _safe_website(str(r["website"] or "")),
+            "content": str(r["content"]),
+            "is_admin": bool(r["is_admin"]),
+            "created_at": dt.datetime.fromtimestamp(int(r["created_at"]), tz=dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M"),
+        }
+        for r in rows
+    ]
+
+
+def _safe_website(url: str) -> str:
+    value = url.strip()
+    if not value:
+        return ""
+    if re.match(r"^https?://", value, re.IGNORECASE):
+        return value[:200]
+    return ""
+
+
+def add_comment(payload: dict[str, object], ip: str, moderation: bool = False) -> dict[str, object]:
+    # Honeypot anti-spam trap
+    if str(payload.get("hp") or "").strip():
+        return {"ok": True, "status": "approved", "message": "已收到。"}
+    post_path = normalize_interaction_path(str(payload.get("path") or ""))
+    if not post_path:
+        raise ValueError("文章路径无效。")
+    nickname = str(payload.get("nickname") or "").strip()[:32]
+    email = str(payload.get("email") or "").strip()[:120]
+    website = _safe_website(str(payload.get("website") or ""))
+    content = str(payload.get("content") or "").strip()
+    if not nickname:
+        raise ValueError("请填写昵称。")
+    if len(content) < 2:
+        raise ValueError("评论内容太短啦（至少 2 个字）。")
+    if len(content) > 2000:
+        raise ValueError("评论内容不能超过 2000 字。")
+    status = "pending" if moderation else "approved"
+    now = int(time.time())
+    with connect() as conn:
+        cur = conn.execute(
+            "insert into comments (path, nickname, email, website, content, status, is_admin, ip, created_at) "
+            "values (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            (post_path, nickname, email, website, content, status, ip, now),
+        )
+        cid = int(cur.lastrowid)
+    return {
+        "ok": True,
+        "id": cid,
+        "status": status,
+        "message": "评论已提交，审核通过后展示。" if moderation else "评论发布成功！",
+    }
+
+
+def list_admin_comments(status_filter: str = "all") -> list[dict[str, object]]:
+    with connect() as conn:
+        if status_filter in {"approved", "pending", "hidden"}:
+            rows = conn.execute(
+                "select * from comments where status = ? order by created_at desc, id desc limit 300",
+                (status_filter,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "select * from comments order by created_at desc, id desc limit 300"
+            ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "path": str(r["path"]),
+            "nickname": str(r["nickname"]),
+            "email": str(r["email"]),
+            "website": str(r["website"]),
+            "content": str(r["content"]),
+            "status": str(r["status"]),
+            "is_admin": bool(r["is_admin"]),
+            "ip": str(r["ip"]),
+            "created_at": dt.datetime.fromtimestamp(int(r["created_at"]), tz=dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        for r in rows
+    ]
+
+
+def admin_comment_action(payload: dict[str, object]) -> dict[str, object]:
+    action = str(payload.get("action") or "").strip()
+    if action == "reply":
+        post_path = normalize_interaction_path(str(payload.get("path") or ""))
+        content = str(payload.get("content") or "").strip()
+        if not post_path or not content:
+            raise ValueError("路径与回复内容不能为空。")
+        now = int(time.time())
+        with connect() as conn:
+            conn.execute(
+                "insert into comments (path, nickname, email, website, content, status, is_admin, ip, created_at) "
+                "values (?, 'ORI2333', '', 'https://blog.orixx.xyz/', ?, 'approved', 1, 'admin', ?)",
+                (post_path, content[:2000], now),
+            )
+        return {"ok": True}
+    cid = int(payload.get("id") or 0)
+    if cid <= 0:
+        raise ValueError("无效评论 ID。")
+    with connect() as conn:
+        if action == "approve":
+            conn.execute("update comments set status = 'approved' where id = ?", (cid,))
+        elif action == "hide":
+            conn.execute("update comments set status = 'hidden' where id = ?", (cid,))
+        elif action == "delete":
+            conn.execute("delete from comments where id = ?", (cid,))
+        else:
+            raise ValueError(f"不支持的操作：{action}")
+    return {"ok": True, "id": cid, "action": action}
 
 
 def hash_token(token: str) -> str:
@@ -887,6 +1205,7 @@ def svg_icon(name: str) -> str:
         "rocket": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/></svg>',
         "cloud": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>',
         "download": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+        "chat": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
     }
     return icons.get(name, "")
 
@@ -1067,20 +1386,138 @@ def settings_page(csrf_token: str) -> str:
             <div class="section-heading">
               <div>
                 <h1>云端博客设置</h1>
-                <p id="settings-desc" class="settings-desc">选择要编辑的配置文件。保存前会自动校验 YAML/JSON 格式并备份原文件。</p>
+                <p id="settings-desc" class="settings-desc">可视化编辑 Hexo、主题、菜单与网关配置；保存前自动校验并备份。</p>
               </div>
-              <button id="btn-save-setting" type="button" class="btn btn-primary">保存配置 (Ctrl+S)</button>
+              <div class="studio-actions">
+                <div class="segmented" role="tablist">
+                  <button type="button" class="active" data-settings-mode="visual">可视化表单</button>
+                  <button type="button" data-settings-mode="raw">高级源码</button>
+                </div>
+                <button id="btn-save-visual" type="button" class="btn btn-primary">保存设置 (Ctrl+S)</button>
+                <button id="btn-save-setting" type="button" class="btn btn-primary" hidden>保存源码 (Ctrl+S)</button>
+              </div>
             </div>
-            <div id="settings-tabs" class="settings-tabs"></div>
-            <textarea id="settings-editor" class="settings-textarea" spellcheck="false"></textarea>
+
+            <div id="settings-visual-pane" class="visual-settings-grid">
+              <div class="vs-card">
+                <h2>互动功能（主站实时生效）</h2>
+                <p class="vs-hint">无需重新构建即可立即生效。镜像站（EdgeOne / GitHub Pages）保持纯静态展示。</p>
+                <div class="vs-switches">
+                  <label class="vs-switch"><input id="vs-views-enabled" type="checkbox"><span>启用文章阅读量统计</span></label>
+                  <label class="vs-switch"><input id="vs-comments-enabled" type="checkbox"><span>启用文章评论区</span></label>
+                  <label class="vs-switch"><input id="vs-comments-mod" type="checkbox"><span>评论先审后发（需在「评论」页通过）</span></label>
+                </div>
+              </div>
+
+              <div class="vs-card">
+                <h2>Hexo 站点设置（_config.yml）</h2>
+                <div class="meta-grid vs-grid">
+                  <div class="field col-6"><label for="vs-h-title">站点标题</label><input id="vs-h-title" type="text"></div>
+                  <div class="field col-6"><label for="vs-h-subtitle">副标题</label><input id="vs-h-subtitle" type="text"></div>
+                  <div class="field col-4"><label for="vs-h-author">作者名</label><input id="vs-h-author" type="text"></div>
+                  <div class="field col-4"><label for="vs-h-lang">站点语言</label><input id="vs-h-lang" type="text" placeholder="zh-CN"></div>
+                  <div class="field col-4"><label for="vs-h-perpage">每页文章数</label><input id="vs-h-perpage" type="number" min="1" max="50"></div>
+                  <div class="field col-4">
+                    <label for="vs-h-order">主页排序</label>
+                    <select id="vs-h-order"><option value="-date">按日期倒序</option><option value="date">按日期正序</option><option value="-updated">按更新时间倒序</option></select>
+                  </div>
+                  <div class="field col-4">
+                    <label for="vs-h-updated">更新日期来源</label>
+                    <select id="vs-h-updated"><option value="date">Front Matter 日期 (推荐)</option><option value="mtime">文件修改时间</option><option value="empty">不显示</option></select>
+                  </div>
+                  <div class="field col-4"><label for="vs-h-defcat">默认分类</label><input id="vs-h-defcat" type="text"></div>
+                  <div class="field col-12"><label for="vs-h-desc">站点简介（支持 HTML 社交图标）</label><textarea id="vs-h-desc" class="vs-small-ta" rows="2"></textarea></div>
+                  <div class="field col-12"><label class="vs-switch"><input id="vs-h-drafts" type="checkbox"><span>构建时同时渲染草稿文章（render_drafts）</span></label></div>
+                </div>
+              </div>
+
+              <div class="vs-card">
+                <h2>主题视觉（_config.kratos-rebirth.yml）</h2>
+                <div class="meta-grid vs-grid">
+                  <div class="field col-6"><label for="vs-t-avatar">头像路径 / 图床 URL</label><input id="vs-t-avatar" type="text"></div>
+                  <div class="field col-6"><label for="vs-t-favicon">网站图标 Favicon</label><input id="vs-t-favicon" type="text"></div>
+                  <div class="field col-6"><label for="vs-t-banner-l">浅色 Banner</label><input id="vs-t-banner-l" type="text"></div>
+                  <div class="field col-6"><label for="vs-t-banner-d">深色 Banner</label><input id="vs-t-banner-d" type="text"></div>
+                  <div class="field col-6"><label for="vs-t-bg-l">浅色背景壁纸</label><input id="vs-t-bg-l" type="text"></div>
+                  <div class="field col-6"><label for="vs-t-bg-d">深色背景壁纸</label><input id="vs-t-bg-d" type="text"></div>
+                  <div class="field col-6"><label for="vs-t-defcover">默认文章封面</label><input id="vs-t-defcover" type="text"></div>
+                  <div class="field col-3"><label for="vs-t-uptime">建站起始时间</label><input id="vs-t-uptime" type="text" placeholder="2025/04/14 00:00:00"></div>
+                  <div class="field col-3"><label for="vs-t-uptext">运行文案</label><input id="vs-t-uptext" type="text"></div>
+                  <div class="field col-12"><label class="vs-switch"><input id="vs-t-autohide" type="checkbox"><span>向下滚动时自动隐藏顶部 Dock</span></label></div>
+                  <div class="field col-12">
+                    <label>侧边栏组件显示（勾选启用）</label>
+                    <div id="vs-widgets" class="vs-chip-row"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="vs-card">
+                <div class="section-heading">
+                  <h2>顶部导航菜单</h2>
+                  <button id="btn-add-nav" type="button" class="btn btn-sm">+ 添加菜单项</button>
+                </div>
+                <div id="vs-nav-list" class="vs-nav-list"></div>
+              </div>
+
+              <div class="vs-card">
+                <h2>网关与多线路（hk_deploy.config.json）</h2>
+                <div class="meta-grid vs-grid">
+                  <div class="field col-6"><label for="vs-g-public">主站地址</label><input id="vs-g-public" type="url"></div>
+                  <div class="field col-6"><label for="vs-g-path">主站挂载路径</label><input id="vs-g-path" type="text" placeholder="/blog/"></div>
+                  <div class="field col-6"><label for="vs-g-edge">CDN 备用线路（EdgeOne）</label><input id="vs-g-edge" type="url"></div>
+                  <div class="field col-6"><label for="vs-g-gh">备用镜像（GitHub Pages）</label><input id="vs-g-gh" type="url"></div>
+                  <div class="field col-6"><label for="vs-g-domain">主站域名</label><input id="vs-g-domain" type="text"></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="settings-raw-pane" hidden>
+              <div id="settings-tabs" class="settings-tabs"></div>
+              <textarea id="settings-editor" class="settings-textarea" spellcheck="false" style="margin-top:12px;"></textarea>
+            </div>
+
             <div class="save-bar">
               <span id="settings-save-state">加载配置中...</span>
-              <span>保存后点「1. 发布主站」生效；再点「2. 同步到 GitHub」备份并更新镜像。</span>
+              <span>互动开关立即生效；站点/主题/网关设置保存后点「1. 发布主站」生效，再点「2. 同步到 GitHub」备份。</span>
             </div>
           </section>
         </div>
     """
     return layout("云端设置", body, head=head, active="settings")
+
+
+def comments_page(csrf_token: str) -> str:
+    head = f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
+    body = f"""
+        <div id="comments-page">
+          <section class="studio-status-bar">
+            <div class="studio-status-info">
+              <label class="vs-switch"><input id="cm-views-enabled" type="checkbox"><span>阅读量统计</span></label>
+              <label class="vs-switch"><input id="cm-comments-enabled" type="checkbox"><span>评论区开关</span></label>
+              <label class="vs-switch"><input id="cm-comments-mod" type="checkbox"><span>先审后发</span></label>
+            </div>
+            <div class="studio-actions">
+              <div class="segmented" id="cm-filters">
+                <button type="button" class="active" data-status="all">全部</button>
+                <button type="button" data-status="pending">待审核</button>
+                <button type="button" data-status="approved">已通过</button>
+                <button type="button" data-status="hidden">已隐藏</button>
+              </div>
+            </div>
+          </section>
+          <section class="settings-panel">
+            <div class="section-heading">
+              <div>
+                <h1>评论管理</h1>
+                <p class="settings-desc">仅在主站（blog.orixx.xyz）接收与展示评论；镜像站保持纯静态展示。</p>
+              </div>
+              <span id="cm-count" class="status-pill">0 条</span>
+            </div>
+            <div id="cm-list" class="cm-list"><div class="empty">加载评论中...</div></div>
+          </section>
+        </div>
+    """
+    return layout("评论管理", body, head=head, active="comments")
 
 
 def login_page(message: str = "") -> str:
@@ -1177,6 +1614,7 @@ def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
         <nav class="ori-dock-wrap" aria-label="后台导航 Dock">
           <div class="ori-dock">
             <a class="{cls('write')}" href="/admin/write" aria-label="写作与上传">{svg_icon("pen")}<span class="dock-tip">写作</span></a>
+            <a class="{cls('comments')}" href="/admin/comments" aria-label="评论管理">{svg_icon("chat")}<span class="dock-tip">评论</span></a>
             <a class="{cls('settings')}" href="/admin/settings" aria-label="云端设置">{svg_icon("sliders")}<span class="dock-tip">设置</span></a>
             <a class="{cls('stats')}" href="/admin/" aria-label="访问统计">{svg_icon("chart")}<span class="dock-tip">统计</span></a>
             <a class="{cls('password')}" href="/admin/password" aria-label="修改密码">{svg_icon("key")}<span class="dock-tip">密码</span></a>

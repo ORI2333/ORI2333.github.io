@@ -49,6 +49,7 @@ gzip_types text/plain text/css text/xml application/json application/javascript 
 # /admin/login 限速：每个访客 IP 每分钟 6 次，允许多 5 次突发。用 $binary_remote_addr，
 # 配合上面的 Cloudflare real_ip，限的是访客而不是 Cloudflare 节点。
 limit_req_zone $binary_remote_addr zone=ori_blog_admin_login:10m rate=6r/m;
+limit_req_zone $binary_remote_addr zone=ori_blog_comments:10m rate=12r/m;
 limit_req_status 429;"""
 
 

@@ -915,17 +915,39 @@
     loadPosts().catch((err) => toast(err.message, "err"));
   }
 
-  // ---------- SETTINGS PAGE ----------
+  // ---------- SETTINGS PAGE (Visual Form + Raw YAML/JSON) ----------
   const settingsPage = document.getElementById("settings-page");
   if (settingsPage) {
+    const modeBtns = Array.from(document.querySelectorAll("[data-settings-mode]"));
+    const visualPane = document.getElementById("settings-visual-pane");
+    const rawPane = document.getElementById("settings-raw-pane");
+    const btnSaveVisual = document.getElementById("btn-save-visual");
+    const btnSaveRaw = document.getElementById("btn-save-setting");
     const tabsEl = document.getElementById("settings-tabs");
     const descEl = document.getElementById("settings-desc");
     const editorEl = document.getElementById("settings-editor");
-    const btnSave = document.getElementById("btn-save-setting");
     const saveStateEl = document.getElementById("settings-save-state");
+    const navListEl = document.getElementById("vs-nav-list");
+    const btnAddNav = document.getElementById("btn-add-nav");
+    const widgetsEl = document.getElementById("vs-widgets");
+
+    const WIDGET_LABELS = {
+      about: "关于卡片",
+      splitter: "分割线",
+      toc: "文章目录",
+      category: "分类列表",
+      tagcloud: "标签聚合",
+      posts: "最新文章",
+    };
+
+    let mode = "visual";
     let items = [];
     let activeKey = "";
+    let navItems = [];
+    let selectedWidgets = [];
     let dirty = false;
+
+    const gv = (id) => document.getElementById(id);
 
     window.__oriHasUnsaved = () => dirty;
     window.addEventListener("beforeunload", (e) => {
@@ -934,6 +956,200 @@
         e.returnValue = "";
       }
     });
+
+    function markDirty() {
+      dirty = true;
+      if (saveStateEl) saveStateEl.innerHTML = '<span class="dirty-dot">● 未保存</span>';
+    }
+
+    function setMode(next) {
+      mode = next;
+      modeBtns.forEach((b) => b.classList.toggle("active", b.getAttribute("data-settings-mode") === next));
+      if (visualPane) visualPane.hidden = next !== "visual";
+      if (rawPane) rawPane.hidden = next !== "raw";
+      if (btnSaveVisual) btnSaveVisual.hidden = next !== "visual";
+      if (btnSaveRaw) btnSaveRaw.hidden = next !== "raw";
+      if (next === "raw" && items.length === 0) {
+        apiGet("/admin/api/settings").then((data) => {
+          items = data.settings || [];
+          if (items.length > 0) selectSetting(items[0].key);
+        }).catch((err) => toast(err.message, "err"));
+      }
+    }
+
+    modeBtns.forEach((b) => {
+      b.addEventListener("click", () => {
+        if (dirty && !confirm("当前改动尚未保存，确定切换视图？")) return;
+        setMode(b.getAttribute("data-settings-mode"));
+      });
+    });
+
+    function renderWidgets() {
+      if (!widgetsEl) return;
+      widgetsEl.innerHTML = Object.keys(WIDGET_LABELS)
+        .map((key) => {
+          const checked = selectedWidgets.includes(key) ? " checked" : "";
+          return (
+            '<label class="vs-chip"><input type="checkbox" data-widget="' + key + '"' + checked + ">" +
+            "<span>" + escHtml(WIDGET_LABELS[key]) + "</span></label>"
+          );
+        })
+        .join("");
+      widgetsEl.querySelectorAll("input[data-widget]").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          const k = cb.getAttribute("data-widget");
+          if (cb.checked && !selectedWidgets.includes(k)) selectedWidgets.push(k);
+          else if (!cb.checked) selectedWidgets = selectedWidgets.filter((x) => x !== k);
+          markDirty();
+        });
+      });
+    }
+
+    function renderNavList() {
+      if (!navListEl) return;
+      navListEl.innerHTML = navItems
+        .map((it, idx) => (
+          '<div class="vs-nav-row" data-idx="' + idx + '">' +
+          '<input type="text" data-nav="label" placeholder="名称" value="' + escHtml(it.label) + '">' +
+          '<input type="text" data-nav="icon" placeholder="图标 (home/tags)" value="' + escHtml(it.icon) + '">' +
+          '<input type="text" data-nav="url" placeholder="/archives/" value="' + escHtml(it.url) + '">' +
+          '<button type="button" class="btn btn-danger btn-sm" data-nav-del="' + idx + '">删</button>' +
+          "</div>"
+        ))
+        .join("");
+      navListEl.querySelectorAll("input[data-nav]").forEach((inp) => {
+        inp.addEventListener("input", () => {
+          const row = inp.closest(".vs-nav-row");
+          const i = Number(row.getAttribute("data-idx"));
+          navItems[i][inp.getAttribute("data-nav")] = inp.value;
+          markDirty();
+        });
+      });
+      navListEl.querySelectorAll("[data-nav-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          navItems.splice(Number(btn.getAttribute("data-nav-del")), 1);
+          renderNavList();
+          markDirty();
+        });
+      });
+    }
+
+    if (btnAddNav) {
+      btnAddNav.addEventListener("click", () => {
+        navItems.push({ label: "新菜单", icon: "link", url: "/" });
+        renderNavList();
+        markDirty();
+      });
+    }
+
+    function fillVisual(data) {
+      const h = data.hexo || {};
+      const t = data.theme || {};
+      const g = data.gateway || {};
+      const it = data.interaction || {};
+      gv("vs-views-enabled").checked = Boolean(it.views_enabled);
+      gv("vs-comments-enabled").checked = Boolean(it.comments_enabled);
+      gv("vs-comments-mod").checked = Boolean(it.comments_moderation);
+
+      gv("vs-h-title").value = h.title || "";
+      gv("vs-h-subtitle").value = h.subtitle || "";
+      gv("vs-h-author").value = h.author || "";
+      gv("vs-h-lang").value = h.language || "zh-CN";
+      gv("vs-h-perpage").value = h.per_page || 10;
+      gv("vs-h-order").value = h.order_by || "-date";
+      gv("vs-h-updated").value = h.updated_option || "date";
+      gv("vs-h-defcat").value = h.default_category || "uncategorized";
+      gv("vs-h-desc").value = h.description || "";
+      gv("vs-h-drafts").checked = Boolean(h.render_drafts);
+
+      gv("vs-t-avatar").value = t.avatar || "";
+      gv("vs-t-favicon").value = t.favicon || "";
+      gv("vs-t-banner-l").value = t.banner_light || "";
+      gv("vs-t-banner-d").value = t.banner_dark || "";
+      gv("vs-t-bg-l").value = t.bg_light || "";
+      gv("vs-t-bg-d").value = t.bg_dark || "";
+      gv("vs-t-defcover").value = t.default_cover || "";
+      gv("vs-t-uptime").value = t.uptime_since || "";
+      gv("vs-t-uptext").value = t.uptime_text || "";
+      gv("vs-t-autohide").checked = Boolean(t.nav_auto_hide);
+
+      navItems = Array.isArray(t.nav_items) ? t.nav_items.map((x) => ({ ...x })) : [];
+      selectedWidgets = Array.isArray(t.sidebar_widgets) ? [...t.sidebar_widgets] : [];
+      renderNavList();
+      renderWidgets();
+
+      gv("vs-g-public").value = g.publicUrl || "";
+      gv("vs-g-path").value = g.hkBlogPath || "/blog/";
+      gv("vs-g-edge").value = g.edgeOneUrl || "";
+      gv("vs-g-gh").value = g.githubPagesUrl || "";
+      gv("vs-g-domain").value = g.nginxServerName || "";
+
+      dirty = false;
+      saveStateEl.textContent = "可视化配置已加载";
+    }
+
+    async function saveVisual() {
+      const payload = {
+        interaction: {
+          views_enabled: gv("vs-views-enabled").checked,
+          comments_enabled: gv("vs-comments-enabled").checked,
+          comments_moderation: gv("vs-comments-mod").checked,
+        },
+        hexo: {
+          title: gv("vs-h-title").value,
+          subtitle: gv("vs-h-subtitle").value,
+          author: gv("vs-h-author").value,
+          language: gv("vs-h-lang").value,
+          per_page: Number(gv("vs-h-perpage").value || 10),
+          order_by: gv("vs-h-order").value,
+          updated_option: gv("vs-h-updated").value,
+          default_category: gv("vs-h-defcat").value,
+          description: gv("vs-h-desc").value,
+          render_drafts: gv("vs-h-drafts").checked,
+        },
+        theme: {
+          avatar: gv("vs-t-avatar").value,
+          favicon: gv("vs-t-favicon").value,
+          banner_light: gv("vs-t-banner-l").value,
+          banner_dark: gv("vs-t-banner-d").value,
+          bg_light: gv("vs-t-bg-l").value,
+          bg_dark: gv("vs-t-bg-d").value,
+          default_cover: gv("vs-t-defcover").value,
+          uptime_since: gv("vs-t-uptime").value,
+          uptime_text: gv("vs-t-uptext").value,
+          nav_auto_hide: gv("vs-t-autohide").checked,
+          nav_items: navItems,
+          sidebar_widgets: selectedWidgets,
+        },
+        gateway: {
+          publicUrl: gv("vs-g-public").value,
+          hkBlogPath: gv("vs-g-path").value,
+          edgeOneUrl: gv("vs-g-edge").value,
+          githubPagesUrl: gv("vs-g-gh").value,
+          nginxServerName: gv("vs-g-domain").value,
+        },
+      };
+      try {
+        btnSaveVisual.disabled = true;
+        const res = await apiPostJson("/admin/api/settings/visual", payload);
+        dirty = false;
+        saveStateEl.textContent = "已保存（" + res.saved_at + "）";
+        toast("设置已保存！互动开关已立即生效，站点配置点「1. 发布主站」生效。", "ok");
+        refreshStatus();
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        btnSaveVisual.disabled = false;
+      }
+    }
+
+    if (visualPane) {
+      visualPane.querySelectorAll("input,select,textarea").forEach((el) => {
+        el.addEventListener("input", markDirty);
+        el.addEventListener("change", markDirty);
+      });
+    }
+    if (btnSaveVisual) btnSaveVisual.addEventListener("click", saveVisual);
 
     function renderTabs() {
       tabsEl.innerHTML = items
@@ -964,38 +1180,131 @@
     async function saveSetting() {
       if (!activeKey) return;
       try {
-        btnSave.disabled = true;
+        btnSaveRaw.disabled = true;
         const res = await apiPostJson("/admin/api/settings", { key: activeKey, content: editorEl.value });
         const it = items.find((x) => x.key === activeKey);
         if (it) it.content = editorEl.value;
         dirty = false;
         saveStateEl.textContent = "已保存（" + res.saved_at + "）";
-        toast("配置已保存并完成格式校验", "ok");
+        toast("源码已保存并校验通过", "ok");
         refreshStatus();
       } catch (err) {
         toast(err.message, "err");
       } finally {
-        btnSave.disabled = false;
+        btnSaveRaw.disabled = false;
       }
     }
 
-    editorEl.addEventListener("input", () => {
-      dirty = true;
-      saveStateEl.innerHTML = '<span class="dirty-dot">● 未保存</span>';
-    });
-    btnSave.addEventListener("click", saveSetting);
+    editorEl.addEventListener("input", markDirty);
+    if (btnSaveRaw) btnSaveRaw.addEventListener("click", saveSetting);
     window.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        saveSetting();
+        if (mode === "visual") saveVisual();
+        else saveSetting();
       }
     });
 
-    apiGet("/admin/api/settings")
-      .then((data) => {
-        items = data.settings || [];
-        if (items.length > 0) selectSetting(items[0].key);
-      })
+    apiGet("/admin/api/settings/visual")
+      .then(fillVisual)
       .catch((err) => toast(err.message, "err"));
+  }
+
+  // ---------- COMMENTS MANAGEMENT PAGE ----------
+  const commentsPage = document.getElementById("comments-page");
+  if (commentsPage) {
+    const listEl = document.getElementById("cm-list");
+    const countEl = document.getElementById("cm-count");
+    const filterBtns = Array.from(document.querySelectorAll("#cm-filters button"));
+    const cbViews = document.getElementById("cm-views-enabled");
+    const cbComments = document.getElementById("cm-comments-enabled");
+    const cbMod = document.getElementById("cm-comments-mod");
+    let curStatus = "all";
+
+    async function saveOpts() {
+      try {
+        await apiPostJson("/admin/api/interaction", {
+          views_enabled: cbViews.checked,
+          comments_enabled: cbComments.checked,
+          comments_moderation: cbMod.checked,
+        });
+        toast("互动开关已立即生效", "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+    [cbViews, cbComments, cbMod].forEach((cb) => { if (cb) cb.addEventListener("change", saveOpts); });
+
+    async function loadComments() {
+      try {
+        const data = await apiGet("/admin/api/comments?status=" + encodeURIComponent(curStatus));
+        const opts = data.options || {};
+        if (cbViews) cbViews.checked = Boolean(opts.views_enabled);
+        if (cbComments) cbComments.checked = Boolean(opts.comments_enabled);
+        if (cbMod) cbMod.checked = Boolean(opts.comments_moderation);
+        const list = data.comments || [];
+        if (countEl) countEl.textContent = list.length + " 条";
+        if (!list.length) {
+          listEl.innerHTML = '<div class="empty">当前筛选下暂无评论</div>';
+          return;
+        }
+        const statusMap = { approved: "已通过", pending: "待审核", hidden: "已隐藏" };
+        listEl.innerHTML = list
+          .map((c) => {
+            const stCls = c.status === "approved" ? "ok" : c.status === "pending" ? "warn" : "err";
+            const badge = c.is_admin ? '<span class="cm-badge-admin">博主</span>' : "";
+            return (
+              '<div class="cm-card" data-id="' + c.id + '" data-path="' + escHtml(c.path) + '">' +
+              '<div class="cm-head">' +
+              '<div><span class="cm-author">' + escHtml(c.nickname) + "</span> " + badge +
+              ' <span class="muted">· ' + escHtml(c.created_at) + " · " + escHtml(c.ip) + "</span></div>" +
+              '<div class="studio-actions"><span class="status-pill ' + stCls + '">' + (statusMap[c.status] || c.status) + "</span>" +
+              '<a class="status-pill" href="/blog' + escHtml(c.path) + '" target="_blank" rel="noreferrer">' + escHtml(c.path) + "</a></div>" +
+              "</div>" +
+              '<p class="cm-body">' + escHtml(c.content) + "</p>" +
+              '<div class="cm-actions">' +
+              (c.status !== "approved" ? '<button type="button" class="btn btn-primary btn-sm" data-cm-act="approve">通过</button>' : "") +
+              (c.status !== "hidden" ? '<button type="button" class="btn btn-sm" data-cm-act="hide">隐藏</button>' : "") +
+              '<button type="button" class="btn btn-sm" data-cm-act="reply">回复</button>' +
+              '<button type="button" class="btn btn-danger btn-sm" data-cm-act="delete">删除</button>' +
+              "</div></div>"
+            );
+          })
+          .join("");
+        listEl.querySelectorAll("[data-cm-act]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const card = btn.closest(".cm-card");
+            const act = btn.getAttribute("data-cm-act");
+            const id = Number(card.getAttribute("data-id"));
+            const path = card.getAttribute("data-path");
+            if (act === "delete" && !confirm("确定永久删除这条评论？")) return;
+            if (act === "reply") {
+              const text = prompt("以博主身份回复该文章：", "");
+              if (!text || !text.trim()) return;
+              await apiPostJson("/admin/api/comments/action", { action: "reply", path, content: text.trim() });
+              toast("已发布博主回复", "ok");
+              loadComments();
+              return;
+            }
+            await apiPostJson("/admin/api/comments/action", { action: act, id });
+            toast("操作完成", "ok");
+            loadComments();
+          });
+        });
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    filterBtns.forEach((b) => {
+      b.addEventListener("click", () => {
+        filterBtns.forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        curStatus = b.getAttribute("data-status");
+        loadComments();
+      });
+    });
+
+    loadComments();
   }
 })();
