@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import gzip
 import hashlib
 import hmac
 import html
@@ -887,6 +888,27 @@ def cn_networks() -> list[ipaddress._BaseNetwork]:
     return networks
 
 
+def _read_recent_access_lines() -> list[str]:
+    """Read current access log plus recent rotated logs so the 7-day window isn't lost at logrotate."""
+    lines: list[str] = []
+    if ACCESS_LOG_PATH.exists():
+        lines.extend(tail_lines(ACCESS_LOG_PATH, 20000))
+    log_dir = ACCESS_LOG_PATH.parent
+    base = ACCESS_LOG_PATH.name
+    for idx in range(1, 9):
+        plain = log_dir / f"{base}.{idx}"
+        gz = log_dir / f"{base}.{idx}.gz"
+        try:
+            if plain.exists():
+                lines.extend(tail_lines(plain, 8000))
+            elif gz.exists():
+                with gzip.open(gz, "rt", encoding="utf-8", errors="replace") as fh:
+                    lines.extend(fh.read().splitlines()[-8000:])
+        except OSError:
+            continue
+    return lines
+
+
 def parse_access_log(include_address: bool = True) -> list[dict[str, str]]:
     if not ACCESS_LOG_PATH.exists():
         return []
@@ -896,7 +918,7 @@ def parse_access_log(include_address: bool = True) -> list[dict[str, str]]:
         return list(_LOG_CACHE.get("rows") or [])  # type: ignore[arg-type]
     cutoff = int(time.time()) - VISIT_RETENTION_SECONDS
     rows: list[dict[str, str]] = []
-    for line in tail_lines(ACCESS_LOG_PATH, 20000):
+    for line in _read_recent_access_lines():
         match = LOG_RE.match(line)
         if not match:
             continue
@@ -985,11 +1007,13 @@ def _ensure_ip_worker() -> None:
             try:
                 loc = lookup_ip_location(ip)
                 now = int(time.time())
-                with connect() as conn:
-                    conn.execute(
-                        "insert or replace into ip_cache (ip, address, country, latitude, longitude, updated_at) values (?, ?, ?, ?, ?, ?)",
-                        (ip, loc["address"], loc["country"], loc["latitude"], loc["longitude"], now),
-                    )
+                # Only persist valid locations with country/coords so temporary errors retry later
+                if loc.get("country") or loc.get("latitude") is not None:
+                    with connect() as conn:
+                        conn.execute(
+                            "insert or replace into ip_cache (ip, address, country, latitude, longitude, updated_at) values (?, ?, ?, ?, ?, ?)",
+                            (ip, loc["address"], loc["country"], loc["latitude"], loc["longitude"], now),
+                        )
             except Exception:
                 pass
             finally:
@@ -1040,21 +1064,52 @@ def address_for_ip(ip: str) -> str:
 
 
 def lookup_ip_location(ip: str) -> dict[str, object]:
-    url = "http://ip-api.com/json/" + urllib.parse.quote(ip) + "?lang=zh-CN&fields=status,country,countryCode,regionName,city,lat,lon,query"
+    quoted = urllib.parse.quote(ip)
+    # Primary: ipwho.is (HTTPS, Chinese region/city names, coords, no key)
     try:
-        with urllib.request.urlopen(url, timeout=2) as response:
+        req = urllib.request.Request(
+            f"https://ipwho.is/{quoted}?lang=zh-CN",
+            headers={"User-Agent": "OriBlogAdmin/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=4) as response:
             data = json.loads(response.read().decode("utf-8", errors="replace"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-        return {"address": "未知", "country": "", "latitude": None, "longitude": None}
-    if data.get("status") != "success":
-        return {"address": "未知", "country": "", "latitude": None, "longitude": None}
-    parts = [data.get("country"), data.get("regionName"), data.get("city")]
-    return {
-        "address": " / ".join(str(part) for part in parts if part) or "未知",
-        "country": str(data.get("countryCode") or ""),
-        "latitude": data.get("lat"),
-        "longitude": data.get("lon"),
-    }
+        if data.get("success") is True:
+            parts = [data.get("country"), data.get("region"), data.get("city")]
+            return {
+                "address": " / ".join(str(part) for part in parts if part) or "未知",
+                "country": str(data.get("country_code") or "").upper(),
+                "latitude": data.get("latitude"),
+                "longitude": data.get("longitude"),
+            }
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        pass
+    # Fallback: ipinfo.io (HTTPS, reliable global coverage)
+    try:
+        req = urllib.request.Request(
+            f"https://ipinfo.io/{quoted}/json",
+            headers={"User-Agent": "OriBlogAdmin/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=4) as response:
+            data = json.loads(response.read().decode("utf-8", errors="replace"))
+        loc_raw = str(data.get("loc") or "")
+        lat, lon = None, None
+        if "," in loc_raw:
+            try:
+                lat_s, lon_s = loc_raw.split(",", 1)
+                lat, lon = float(lat_s), float(lon_s)
+            except ValueError:
+                lat, lon = None, None
+        if data.get("country") or (lat is not None and lon is not None):
+            parts = [data.get("country"), data.get("region"), data.get("city")]
+            return {
+                "address": " / ".join(str(part) for part in parts if part) or "未知",
+                "country": str(data.get("country") or "").upper(),
+                "latitude": lat,
+                "longitude": lon,
+            }
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        pass
+    return {"address": "未知", "country": "", "latitude": None, "longitude": None}
 
 
 def dashboard_page() -> str:
