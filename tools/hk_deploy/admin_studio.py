@@ -364,6 +364,29 @@ def extract_known_meta(raw_meta: dict[str, Any], filename: str) -> tuple[dict[st
     return meta, extra
 
 
+def _date_sort_timestamp(date_str: str, fallback_mtime: int) -> float:
+    raw = str(date_str or "").strip()
+    if raw:
+        norm = raw.replace("T", " ").replace("Z", "")
+        norm = re.sub(r"[./]", "-", norm)
+        norm = re.sub(r"\s*[+-]\d{2}:?\d{2}$", "", norm).strip()
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                parsed = dt.datetime.strptime(norm, fmt).replace(tzinfo=SHANGHAI_TZ)
+                return parsed.timestamp()
+            except ValueError:
+                continue
+        m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?", norm)
+        if m:
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            hh, mm, ss = int(m.group(4) or 0), int(m.group(5) or 0), int(m.group(6) or 0)
+            try:
+                return dt.datetime(y, mo, d, hh, mm, ss, tzinfo=SHANGHAI_TZ).timestamp()
+            except ValueError:
+                pass
+    return float(fallback_mtime)
+
+
 def list_posts() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for folder, location in ((posts_dir(), "published"), (drafts_dir(), "draft"), (HIDDEN_DIR, "hidden")):
@@ -378,6 +401,7 @@ def list_posts() -> list[dict[str, Any]]:
             is_draft = location == "draft"
             is_hidden = location == "hidden"
             stat = path.stat()
+            sort_ts = _date_sort_timestamp(meta["date"], int(stat.st_mtime))
             items.append(
                 {
                     "filename": path.name,
@@ -395,9 +419,10 @@ def list_posts() -> list[dict[str, Any]]:
                     "size": stat.st_size,
                     "words": len(body.strip()),
                     "mtime": int(stat.st_mtime),
+                    "sort_ts": sort_ts,
                 }
             )
-    items.sort(key=lambda item: (item["date"] or "", item["mtime"]), reverse=True)
+    items.sort(key=lambda item: (float(item["sort_ts"]), int(item["mtime"])), reverse=True)
     return items
 
 

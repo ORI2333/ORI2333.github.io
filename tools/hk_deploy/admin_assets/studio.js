@@ -648,6 +648,13 @@
       }
     }
 
+    function parsePostSortTs(p) {
+      if (typeof p.sort_ts === "number" && !Number.isNaN(p.sort_ts)) return p.sort_ts;
+      const raw = String(p.date || "").trim().replace(/[./]/g, "-").replace("T", " ");
+      const parsed = Date.parse(raw);
+      return Number.isNaN(parsed) ? Number(p.mtime || 0) : parsed / 1000;
+    }
+
     function renderPostList() {
       const q = (searchEl ? searchEl.value : "").trim().toLowerCase();
       const filtered = allPosts.filter((p) => {
@@ -657,7 +664,7 @@
         if (!q) return true;
         const hay = (p.title + " " + p.filename + " " + (p.tags || []).join(" ") + " " + (p.categories || []).join(" ")).toLowerCase();
         return hay.includes(q);
-      });
+      }).sort((a, b) => (parsePostSortTs(b) - parsePostSortTs(a)) || (Number(b.mtime || 0) - Number(a.mtime || 0)));
       if (!filtered.length) {
         postListEl.innerHTML = '<div class="empty">没有匹配的文章</div>';
         return;
