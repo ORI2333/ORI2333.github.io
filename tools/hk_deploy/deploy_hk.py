@@ -978,9 +978,14 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }}
     @media (max-width: 820px) {{
-      main {{ padding: 28px 16px; }}
-      .topbar {{ flex-wrap: wrap; align-items: center; margin-bottom: 22px; }}
-      .avatar-link {{ width: 60px; height: 60px; }}
+      main {{ padding: 24px 16px; }}
+      .topbar {{ flex-wrap: nowrap; align-items: flex-start; gap: 10px; margin-bottom: 20px; }}
+      .brand {{ gap: 12px; }}
+      .avatar-link {{ width: 52px; height: 52px; }}
+      h1 {{ font-size: clamp(20px, 5.8vw, 28px); }}
+      .welcome-line {{ font-size: 14px; margin-top: 4px; }}
+      .controls {{ gap: 4px; padding: 4px; margin-top: 2px; }}
+      .ctrl-btn {{ height: 32px; min-width: 32px; padding: 0 9px; font-size: 12px; }}
       .route-layout {{ grid-template-columns: 1fr; }}
       .card-primary {{ min-height: 240px; padding: 26px 24px; border-radius: 26px; }}
       .backup-stack {{ grid-template-rows: auto auto; gap: 14px; }}
