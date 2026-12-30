@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -35,6 +36,12 @@ SESSION_TTL_SECONDS = 60 * 60 * 8
 VISIT_RETENTION_SECONDS = 60 * 60 * 24 * 7
 PBKDF2_ROUNDS = 260_000
 MAX_BODY_BYTES = 20 * 1024 * 1024
+_IP_QUEUE: list[str] = []
+_IP_INFLIGHT: set[str] = set()
+_IP_LOCK = threading.Lock()
+_IP_WORKER_STARTED = False
+_LOG_CACHE: dict[str, object] = {"ts": 0.0, "rows": []}
+_LOG_CACHE_TTL = 15.0
 STATIC_EXTENSIONS = {
     ".css",
     ".js",
@@ -280,7 +287,7 @@ class Handler(BaseHTTPRequestHandler):
             if verify_user(user, password):
                 token = create_session(user)
                 self.send_response(HTTPStatus.SEE_OTHER)
-                self.send_header("Location", "/admin/")
+                self.send_header("Location", "/admin/write")
                 self.send_header(
                     "Set-Cookie",
                     f"{SESSION_COOKIE}={token}; Path=/admin/; HttpOnly; Secure; SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}",
@@ -477,7 +484,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Cache-Control", "public, max-age=86400" if path.name == "studio.css" else "private, max-age=86400")
         self.end_headers()
         self.wfile.write(data)
 
@@ -491,6 +498,8 @@ def connect() -> sqlite3.Connection:
 
 def init_db() -> None:
     with connect() as conn:
+        conn.execute("pragma journal_mode=WAL")
+        conn.execute("pragma synchronous=NORMAL")
         conn.execute(
             "create table if not exists users (username text primary key, password_hash text not null, updated_at integer not null)"
         )
@@ -877,6 +886,10 @@ def cn_networks() -> list[ipaddress._BaseNetwork]:
 def parse_access_log(include_address: bool = True) -> list[dict[str, str]]:
     if not ACCESS_LOG_PATH.exists():
         return []
+    now_mono = time.monotonic()
+    cached_ts = float(_LOG_CACHE.get("ts") or 0.0)
+    if not include_address and (now_mono - cached_ts) < _LOG_CACHE_TTL:
+        return list(_LOG_CACHE.get("rows") or [])  # type: ignore[arg-type]
     cutoff = int(time.time()) - VISIT_RETENTION_SECONDS
     rows: list[dict[str, str]] = []
     for line in tail_lines(ACCESS_LOG_PATH, 20000):
@@ -897,6 +910,9 @@ def parse_access_log(include_address: bool = True) -> list[dict[str, str]]:
         row["_timestamp"] = str(timestamp)
         row["address"] = address_for_ip(row["ip"]) if include_address else ""
         rows.append(row)
+    if not include_address:
+        _LOG_CACHE["ts"] = now_mono
+        _LOG_CACHE["rows"] = rows
     return rows
 
 
@@ -946,6 +962,48 @@ def is_gateway_path(path: str) -> bool:
     return path in {"/", "/index.html"}
 
 
+def _ensure_ip_worker() -> None:
+    global _IP_WORKER_STARTED
+    with _IP_LOCK:
+        if _IP_WORKER_STARTED:
+            return
+        _IP_WORKER_STARTED = True
+
+    def worker() -> None:
+        while True:
+            ip = ""
+            with _IP_LOCK:
+                if _IP_QUEUE:
+                    ip = _IP_QUEUE.pop(0)
+            if not ip:
+                time.sleep(0.5)
+                continue
+            try:
+                loc = lookup_ip_location(ip)
+                now = int(time.time())
+                with connect() as conn:
+                    conn.execute(
+                        "insert or replace into ip_cache (ip, address, country, latitude, longitude, updated_at) values (?, ?, ?, ?, ?, ?)",
+                        (ip, loc["address"], loc["country"], loc["latitude"], loc["longitude"], now),
+                    )
+            except Exception:
+                pass
+            finally:
+                with _IP_LOCK:
+                    _IP_INFLIGHT.discard(ip)
+
+    threading.Thread(target=worker, name="ori-ip-geo", daemon=True).start()
+
+
+def _enqueue_ip_lookup(ip: str) -> None:
+    _ensure_ip_worker()
+    with _IP_LOCK:
+        if ip in _IP_INFLIGHT or len(_IP_QUEUE) > 200:
+            return
+        _IP_INFLIGHT.add(ip)
+        _IP_QUEUE.append(ip)
+
+
 def location_for_ip(ip: str) -> dict[str, object]:
     try:
         parsed = ipaddress.ip_address(ip)
@@ -958,21 +1016,19 @@ def location_for_ip(ip: str) -> dict[str, object]:
         row = conn.execute(
             "select address, country, latitude, longitude, updated_at from ip_cache where ip = ?", (ip,)
         ).fetchone()
-    cache_is_complete = bool(row and row["country"] and row["latitude"] is not None and row["longitude"] is not None)
-    if row and cache_is_complete and now - int(row["updated_at"]) < 60 * 60 * 24 * 14:
+    if row:
+        cache_is_complete = bool(row["country"] and row["latitude"] is not None and row["longitude"] is not None)
+        if not cache_is_complete or now - int(row["updated_at"]) >= 60 * 60 * 24 * 14:
+            _enqueue_ip_lookup(ip)
         return {
             "address": row["address"],
             "country": row["country"],
             "latitude": row["latitude"],
             "longitude": row["longitude"],
         }
-    location = lookup_ip_location(ip)
-    with connect() as conn:
-        conn.execute(
-            "insert or replace into ip_cache (ip, address, country, latitude, longitude, updated_at) values (?, ?, ?, ?, ?, ?)",
-            (ip, location["address"], location["country"], location["latitude"], location["longitude"], now),
-        )
-    return location
+    # Never block page render waiting on ip-api.com; queue lookup in background
+    _enqueue_ip_lookup(ip)
+    return {"address": "定位中…", "country": "", "latitude": None, "longitude": None}
 
 
 def address_for_ip(ip: str) -> str:

@@ -784,19 +784,12 @@ additional_injections:
         if (post) {
           var meta = document.querySelector('ul.kratos-page-meta');
           var path = normPath(location.pathname);
-          var skey = 'ori_viewed_' + path;
-          var already = false;
-          try { already = sessionStorage.getItem(skey) === '1'; } catch (_e) {}
-          var req = already
-            ? fetch('/api/views?path=' + encodeURIComponent(path), { cache: 'no-store' })
-            : fetch('/api/views', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ path: path })
-              });
-          req.then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
+          fetch('/api/views', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: path })
+          }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
             if (!d || !d.enabled) return;
-            try { sessionStorage.setItem(skey, '1'); } catch (_e) {}
             if (meta && !meta.querySelector('.ori-post-views-li')) {
               var li = document.createElement('li');
               li.className = 'ori-post-views-li';

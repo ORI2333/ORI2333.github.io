@@ -279,6 +279,34 @@ def relative_to_repo(path: Path) -> str:
     return path.resolve().relative_to(REPO_ROOT).as_posix()
 
 
+def _latest_post_summary(public_dir: Path, hk_blog_path: str) -> tuple[int, dict[str, str] | None]:
+    blog_dir = public_dir / hk_blog_path.strip("/")
+    share_map_path = public_dir / "share-map.json"
+    count = 0
+    if share_map_path.exists():
+        try:
+            sm = json.loads(share_map_path.read_text(encoding="utf-8"))
+            count = len((sm.get("posts") or {}))
+        except Exception:
+            count = 0
+    latest: tuple[str, dict[str, str]] | None = None
+    if blog_dir.exists():
+        for idx in blog_dir.glob("s/*/index.html"):
+            try:
+                content = idx.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            pub_m = re.search(r'<meta\s+[^>]*property=["\']article:published_time["\'][^>]*content=["\']([^"\']+)["\']', content, re.IGNORECASE)
+            pub_date = pub_m.group(1).strip() if pub_m else ""
+            title = extract_html_meta(content, "og:title") or ""
+            rel = "/" + idx.parent.relative_to(blog_dir).as_posix().strip("/") + "/"
+            if not title:
+                continue
+            if latest is None or pub_date > latest[0]:
+                latest = (pub_date, {"title": title, "href": hk_blog_path.rstrip("/") + rel, "date": pub_date[:10]})
+    return count, (latest[1] if latest else None)
+
+
 def write_gateway_page(cfg: dict, public_dir: Path) -> None:
     public_dir.mkdir(parents=True, exist_ok=True)
     index_path = public_dir / "index.html"
@@ -287,6 +315,7 @@ def write_gateway_page(cfg: dict, public_dir: Path) -> None:
     hk_blog_url = public_url_value.rstrip("/") + hk_blog_path
     edge_url = str(cfg["edgeOneUrl"])
     github_url = str(cfg["githubPagesUrl"])
+    post_count, latest_post = _latest_post_summary(public_dir, hk_blog_path)
     index_path.write_text(
         gateway_html(
             edge_url=edge_url,
@@ -294,6 +323,8 @@ def write_gateway_page(cfg: dict, public_dir: Path) -> None:
             github_url=github_url,
             hk_blog_path=hk_blog_path,
             canonical_url=public_url_value,
+            post_count=post_count,
+            latest_post=latest_post,
         ),
         encoding="utf-8",
     )
@@ -404,7 +435,7 @@ def title_from_path(path: str) -> str:
 
 
 
-def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str, canonical_url: str) -> str:
+def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str, canonical_url: str, post_count: int = 0, latest_post: dict[str, str] | None = None) -> str:
     avatar_path = f"{hk_blog_path}images/theme/头像.jpg"
     dark_bg_path = f"{hk_blog_path}images/theme/bg-dark.webp"
     light_bg_avif = f"{hk_blog_path}images/theme/bg-light.avif?v=20261018"
@@ -447,6 +478,16 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
             "open_en": "Backup Mirror",
         },
     ]
+    if latest_post:
+        latest_html = (
+            f'<a class="latest-strip" href="{html.escape(latest_post["href"], quote=True)}">'
+            '<span class="latest-tag">NEW</span>'
+            f'<span class="latest-title">{html.escape(latest_post["title"])}</span>'
+            f'<span class="latest-date">{html.escape(latest_post.get("date", ""))}</span>'
+            '<span aria-hidden="true">→</span></a>'
+        )
+    else:
+        latest_html = ""
     backup_html = "\n".join(gateway_backup_card(card) for card in backups)
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -835,6 +876,107 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
       color: #fff;
       border-color: rgba(255, 255, 255, .45);
     }}
+    .aurora-orb {{
+      position: fixed;
+      border-radius: 50%;
+      filter: blur(72px);
+      opacity: .34;
+      pointer-events: none;
+      z-index: -1;
+      will-change: transform;
+    }}
+    .orb-a {{ width: 380px; height: 380px; top: -80px; left: -60px; background: #51aded; animation: ori-drift-a 18s ease-in-out infinite alternate; }}
+    .orb-b {{ width: 340px; height: 340px; bottom: -90px; right: -40px; background: #78ce79; animation: ori-drift-b 22s ease-in-out infinite alternate; }}
+    @keyframes ori-drift-a {{ from {{ transform: translate3d(0,0,0) scale(1); }} to {{ transform: translate3d(60px,40px,0) scale(1.12); }} }}
+    @keyframes ori-drift-b {{ from {{ transform: translate3d(0,0,0) scale(1); }} to {{ transform: translate3d(-55px,-35px,0) scale(1.08); }} }}
+    @media (prefers-reduced-motion: reduce) {{ .aurora-orb {{ animation: none; }} }}
+    .card-spotlight {{
+      position: relative;
+      --mx: 50%;
+      --my: 50%;
+    }}
+    .card-spotlight > * {{ position: relative; z-index: 1; }}
+    .card-spotlight .spot-glow {{
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(320px circle at var(--mx) var(--my), rgba(81, 173, 237, .22), transparent 65%);
+      transition: opacity .28s ease;
+    }}
+    .card-spotlight:hover .spot-glow {{ opacity: 1; }}
+    .route-icon {{
+      width: 18px;
+      height: 18px;
+      flex: none;
+      opacity: .9;
+    }}
+    .hero-chips {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+    }}
+    .hero-chip {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      background: rgba(255, 255, 255, .10);
+      border: 1px solid var(--glass-border);
+    }}
+    :root[data-theme="light"] .hero-chip {{
+      background: rgba(255, 255, 255, .58);
+    }}
+    .latest-strip {{
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 16px;
+      border-radius: 999px;
+      text-decoration: none;
+      color: var(--text);
+      background: var(--glass);
+      -webkit-backdrop-filter: var(--blur);
+      backdrop-filter: var(--blur);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 0 0 1px var(--glass-outer), var(--specular), var(--shadow);
+      font-size: 13px;
+      transition: transform .22s ease, background .2s ease;
+    }}
+    .latest-strip:hover {{
+      transform: translateY(-2px);
+      background: var(--glass-strong);
+    }}
+    .latest-tag {{
+      flex: none;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      color: #fff;
+      background: var(--accent-grad);
+    }}
+    .latest-title {{
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+      flex: 1;
+      min-width: 0;
+    }}
+    .latest-date {{
+      flex: none;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }}
     @media (max-width: 820px) {{
       main {{ padding: 28px 16px; }}
       .topbar {{ flex-wrap: wrap; align-items: center; margin-bottom: 22px; }}
@@ -846,6 +988,8 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
   </style>
 </head>
 <body>
+  <div class="aurora-orb orb-a" aria-hidden="true"></div>
+  <div class="aurora-orb orb-b" aria-hidden="true"></div>
   <main>
     <section class="shell" aria-labelledby="page-title">
       <div class="topbar">
@@ -866,7 +1010,7 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
       <p id="route-status" class="route-status" hidden></p>
 
       <div class="route-layout">
-        <a class="card card-primary open"
+        <a class="card card-primary card-spotlight open"
            href="{html.escape(primary['href'], quote=True)}"
            data-route="{html.escape(primary['key'], quote=True)}"
            data-title-zh="{html.escape(primary['title_zh'], quote=True)}"
@@ -877,8 +1021,13 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
            data-open-en="{html.escape(primary['cta_en'], quote=True)}">
           <div>
             <span class="badge badge-primary" data-label>{html.escape(primary['label_zh'])}</span>
+            <span class="spot-glow" aria-hidden="true"></span>
             <h2 data-title>{html.escape(primary['title_zh'])}</h2>
             <span class="primary-meta">{html.escape(primary['meta'])}</span>
+            <div class="hero-chips">
+              <span class="hero-chip" id="gw-post-count">{post_count if post_count > 0 else ""}</span>
+              <span class="hero-chip" id="gw-uptime">✨ 运行中</span>
+            </div>
           </div>
           <div class="primary-footer">
             <span class="cta-btn"><strong data-cta>{html.escape(primary['cta_zh'])}</strong><span aria-hidden="true">→</span></span>
@@ -889,6 +1038,7 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
           {backup_html}
         </div>
       </div>
+      {latest_html}
     </section>
   </main>
   <script>
@@ -1068,6 +1218,23 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
         }})
         .catch(function () {{}});
 
+      // Live uptime days + post count visibility
+      var pcEl = document.getElementById("gw-post-count");
+      if (pcEl && !pcEl.textContent.trim()) pcEl.style.display = "none";
+      else if (pcEl) pcEl.textContent = "📚 " + pcEl.textContent.trim() + " 篇文章";
+      var upEl = document.getElementById("gw-uptime");
+      if (upEl) {{
+        var days = Math.max(1, Math.floor((Date.now() - new Date("2025-04-14T00:00:00+08:00").getTime()) / 86400000));
+        upEl.textContent = "✨ 已运行 " + days + " 天";
+      }}
+      // Liquid Glass cursor spotlight
+      document.querySelectorAll(".card-spotlight").forEach(function (c) {{
+        c.addEventListener("pointermove", function (e) {{
+          var r = c.getBoundingClientRect();
+          c.style.setProperty("--mx", (e.clientX - r.left) + "px");
+          c.style.setProperty("--my", (e.clientY - r.top) + "px");
+        }});
+      }});
       if (langBtn) {{
         langBtn.addEventListener("click", function () {{
           var next = currentLang() === "zh" ? "en" : "zh";
@@ -1083,7 +1250,7 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
 
 
 def gateway_backup_card(card: dict[str, str]) -> str:
-    return f"""<a class="card card-backup open"
+    return f"""<a class="card card-backup card-spotlight open"
            href="{html.escape(card['href'], quote=True)}"
            data-route="{html.escape(card['key'], quote=True)}"
            data-title-zh="{html.escape(card['title_zh'], quote=True)}"
@@ -1092,6 +1259,7 @@ def gateway_backup_card(card: dict[str, str]) -> str:
            data-label-en="{html.escape(card['label_en'], quote=True)}"
            data-open-zh="{html.escape(card['open_zh'], quote=True)}"
            data-open-en="{html.escape(card['open_en'], quote=True)}">
+            <span class="spot-glow" aria-hidden="true"></span>
             <div>
               <span class="badge badge-backup" data-label>{html.escape(card['label_zh'])}</span>
               <h2 data-title>{html.escape(card['title_zh'])}</h2>
