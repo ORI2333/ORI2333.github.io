@@ -407,361 +407,441 @@ def title_from_path(path: str) -> str:
 def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str, canonical_url: str) -> str:
     avatar_path = f"{hk_blog_path}images/theme/头像.jpg"
     dark_bg_path = f"{hk_blog_path}images/theme/bg-dark.webp"
-    light_bg_path = f"{hk_blog_path}images/theme/bg-light.webp"
-    cards = [
-        {
-            "key": "hk",
-            "title_zh": "稳定访问（香港站点）",
-            "title_en": "Stable Access (Hong Kong)",
-            "label_zh": "推荐入口",
-            "label_en": "Recommended",
-            "desc_zh": "由香港服务器托管，兼顾国内外网络环境，适合作为日常阅读入口。",
-            "desc_en": "Hosted on the Hong Kong server and suitable for steady everyday reading from most networks.",
-            "href": hk_url,
-            "meta": "blog.orixx.xyz/blog/",
-            "open_zh": "通过香港站点阅读",
-            "open_en": "Read via Hong Kong",
-            "accent": "#35cd4b",
-        },
+    light_bg_avif = f"{hk_blog_path}images/theme/bg-light.avif?v=20261018"
+    light_bg_webp = f"{hk_blog_path}images/theme/bg-light.webp?v=20261018"
+    font_path = f"{hk_blog_path}images/theme/noto-sans-sc-900.woff2"
+    primary = {
+        "key": "hk",
+        "title_zh": "稳定访问",
+        "title_en": "Stable Access",
+        "label_zh": "主路由",
+        "label_en": "Primary Route",
+        "cta_zh": "进入博客",
+        "cta_en": "Enter Blog",
+        "href": hk_url,
+        "meta": "blog.orixx.xyz/blog/",
+        "open_zh": "稳定访问",
+        "open_en": "Stable Access",
+    }
+    backups = [
         {
             "key": "edge",
             "title_zh": "CDN优化线路",
             "title_en": "CDN Route",
-            "label_zh": "腾讯云 CDN 加速",
-            "label_en": "Tencent Cloud CDN",
-            "desc_zh": "接入腾讯云 EdgeOne/CDN 加速，作为由腾讯云托管的高速访问线路。",
-            "desc_en": "Served through Tencent Cloud EdgeOne/CDN as a fast hosted access route.",
+            "label_zh": "备用路线",
+            "label_en": "Backup Route",
             "href": edge_url,
             "meta": "orizhen.xyz",
-            "open_zh": "通过CDN优化线路阅读",
-            "open_en": "Read via CDN route",
-            "accent": "#51aded",
+            "open_zh": "CDN优化线路",
+            "open_en": "CDN Route",
         },
         {
             "key": "github",
             "title_zh": "备用镜像",
             "title_en": "Backup Mirror",
-            "label_zh": "GitHub Pages",
-            "label_en": "GitHub Pages",
-            "desc_zh": "适合国际网络访问，同时作为公开备份镜像，方便在其他线路不可用时继续阅读。",
-            "desc_en": "A public GitHub Pages mirror for international access and a backup when other routes are unavailable.",
+            "label_zh": "备用路线",
+            "label_en": "Backup Route",
             "href": github_url,
             "meta": "ori2333.github.io",
-            "open_zh": "通过备用镜像阅读",
-            "open_en": "Read via backup mirror",
-            "accent": "#fdbc40",
+            "open_zh": "备用镜像",
+            "open_en": "Backup Mirror",
         },
     ]
-    card_html = "\n".join(gateway_card(card) for card in cards)
+    backup_html = "\n".join(gateway_backup_card(card) for card in backups)
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="ORI2333's Blog access gateway">
-  <title>ORI2333's Blog - 选择访问站点</title>
+  <meta name="description" content="ORI2333's Blog">
+  <title>ORI2333's Blog</title>
   <link rel="canonical" href="{html.escape(canonical_url, quote=True)}">
   <meta name="robots" content="index,follow">
   <link rel="icon" href="{html.escape(avatar_path, quote=True)}">
+  <script>(function(){{try{{var t=localStorage.getItem("ori_blog_gateway_theme");if(!t)t=matchMedia("(prefers-color-scheme:light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}}catch(e){{}}}})();</script>
   <style>
+    @font-face {{
+      font-family: "Noto Sans SC Black";
+      src: url("{html.escape(font_path, quote=True)}") format("woff2");
+      font-weight: 900;
+      font-style: normal;
+      font-display: swap;
+    }}
     :root {{
-      color-scheme: dark light;
-      --text: #f6f8fb;
-      --muted: #b9c3d1;
-      --line: rgba(255, 255, 255, .18);
-      --panel: rgba(14, 22, 34, .72);
-      --panel-strong: rgba(18, 28, 44, .9);
-      --page-bg: #101827;
-      --page-image: url("{html.escape(dark_bg_path, quote=True)}");
-      --veil-a: rgba(8, 13, 24, .94);
-      --veil-b: rgba(16, 24, 39, .74);
-      --veil-c: rgba(14, 30, 44, .9);
-      --glow: rgba(81, 173, 237, .22);
-      --arrow-text: #07111e;
-      --blue: #51aded;
-      --green: #35cd4b;
-      --amber: #fdbc40;
+      color-scheme: dark;
+      --accent-blue: #51aded;
+      --accent-mint: #78ce79;
+      --accent-grad: linear-gradient(135deg, #51aded 0%, #52c3b5 52%, #78ce79 100%);
+      --text: #eef3f9;
+      --muted: #b6c4d6;
+      --page-bg: #101624;
+      --wallpaper: url("{html.escape(dark_bg_path, quote=True)}");
+      --veil: linear-gradient(145deg, rgba(10, 16, 28, .66), rgba(14, 24, 38, .54) 50%, rgba(10, 18, 32, .72));
+      --glass: rgba(24, 32, 48, .54);
+      --glass-strong: rgba(28, 38, 56, .70);
+      --glass-border: rgba(255, 255, 255, .18);
+      --glass-outer: rgba(0, 0, 0, .30);
+      --specular: inset 0 1px 0 rgba(255, 255, 255, .32), inset 0 -1px 0 rgba(255, 255, 255, .06), inset 1px 0 0 rgba(255, 255, 255, .12);
+      --shadow: 0 24px 60px rgba(0, 0, 0, .46), 0 6px 18px rgba(0, 0, 0, .28);
+      --blur: blur(26px) saturate(1.9);
     }}
     :root[data-theme="light"] {{
       color-scheme: light;
-      --text: #172033;
-      --muted: #516173;
-      --line: rgba(23, 32, 51, .15);
-      --panel: rgba(255, 255, 255, .76);
-      --panel-strong: rgba(255, 255, 255, .94);
-      --page-bg: #f5f7fb;
-      --page-image: url("{html.escape(light_bg_path, quote=True)}");
-      --veil-a: rgba(245, 247, 251, .92);
-      --veil-b: rgba(241, 246, 252, .76);
-      --veil-c: rgba(234, 241, 247, .88);
-      --glow: rgba(81, 173, 237, .2);
-      --arrow-text: #07111e;
+      --text: #162232;
+      --muted: #4f6278;
+      --page-bg: #eef4fa;
+      --wallpaper: image-set(url("{html.escape(light_bg_avif, quote=True)}") type("image/avif"), url("{html.escape(light_bg_webp, quote=True)}") type("image/webp"));
+      --veil: linear-gradient(145deg, rgba(240, 247, 255, .52), rgba(244, 252, 248, .42) 50%, rgba(232, 244, 255, .58));
+      --glass: rgba(255, 255, 255, .54);
+      --glass-strong: rgba(255, 255, 255, .74);
+      --glass-border: rgba(255, 255, 255, .74);
+      --glass-outer: rgba(24, 42, 68, .08);
+      --specular: inset 0 1.5px 0 rgba(255, 255, 255, .92), inset 0 -1px 0 rgba(255, 255, 255, .30), inset 1px 0 0 rgba(255, 255, 255, .52);
+      --shadow: 0 22px 54px rgba(24, 48, 82, .13), 0 4px 12px rgba(24, 48, 82, .06);
     }}
     * {{ box-sizing: border-box; }}
     html, body {{ min-height: 100%; }}
     body {{
       margin: 0;
-      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+      font-family: "SF Pro Display", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
       color: var(--text);
-      background: var(--page-bg) var(--page-image) center / cover fixed no-repeat;
+      background: var(--page-bg) var(--wallpaper) center / cover fixed no-repeat;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
     }}
     body::before {{
       content: "";
       position: fixed;
       inset: 0;
+      z-index: -2;
+      background: var(--veil);
+      pointer-events: none;
+    }}
+    body::after {{
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
       background:
-        linear-gradient(120deg, var(--veil-a), var(--veil-b) 48%, var(--veil-c)),
-        radial-gradient(circle at 78% 20%, var(--glow), transparent 32%);
+        radial-gradient(640px circle at 16% 16%, rgba(81, 173, 237, .24), transparent 62%),
+        radial-gradient(580px circle at 84% 22%, rgba(120, 206, 121, .20), transparent 60%),
+        radial-gradient(520px circle at 52% 88%, rgba(81, 173, 237, .14), transparent 64%);
       pointer-events: none;
     }}
     main {{
-      position: relative;
       min-height: 100vh;
       display: grid;
-      align-items: center;
+      place-items: center;
       padding: 42px 22px;
     }}
     .shell {{
-      width: min(1080px, 100%);
+      width: min(1020px, 100%);
       margin: 0 auto;
-    }}
-    .brand {{
-      display: flex;
-      align-items: center;
-      gap: 16px;
-      margin-bottom: 32px;
     }}
     .topbar {{
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 18px;
-      margin-bottom: 32px;
+      margin-bottom: 28px;
+    }}
+    .brand {{
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      min-width: 0;
+    }}
+    .avatar-link {{
+      flex: 0 0 auto;
+      width: 74px;
+      height: 74px;
+      padding: 3px;
+      border-radius: 50%;
+      background: conic-gradient(from 210deg, #51aded, #78ce79, #b8eaff, #51aded);
+      box-shadow: 0 12px 30px rgba(81, 173, 237, .32);
+      transition: transform .35s cubic-bezier(.34, 1.56, .64, 1), box-shadow .25s ease;
+      display: block;
+    }}
+    .avatar-link:hover {{
+      transform: rotate(8deg) scale(1.07);
+      box-shadow: 0 16px 38px rgba(81, 173, 237, .45);
+    }}
+    .avatar-link img {{
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+      display: block;
+      border: 2.5px solid rgba(255, 255, 255, .88);
+    }}
+    .brand-copy {{
+      min-width: 0;
+    }}
+    .article-kicker {{
+      display: none;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: .12em;
+      background: var(--accent-grad);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }}
+    .brand.shared-article .article-kicker {{
+      display: inline-block;
+    }}
+    h1 {{
+      margin: 0;
+      font-family: "Noto Sans SC Black", "PingFang SC", sans-serif;
+      font-size: clamp(28px, 4.2vw, 42px);
+      line-height: 1.15;
+      letter-spacing: .01em;
+      overflow-wrap: anywhere;
+    }}
+    .welcome-line {{
+      margin: 8px 0 0;
+      min-height: 1.6em;
+      font-size: clamp(16px, 2.2vw, 21px);
+      font-weight: 600;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }}
+    .type-cursor {{
+      display: inline-block;
+      width: 2.5px;
+      height: 1.1em;
+      border-radius: 99px;
+      background: var(--accent-grad);
+      margin-left: 2px;
+      animation: ori-blink 1s steps(1, end) infinite;
+    }}
+    @keyframes ori-blink {{
+      0%, 49% {{ opacity: 1; }}
+      50%, 100% {{ opacity: 0; }}
     }}
     .controls {{
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
+      flex: none;
+      padding: 6px;
+      border-radius: 999px;
+      background: var(--glass);
+      -webkit-backdrop-filter: var(--blur);
+      backdrop-filter: var(--blur);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 0 0 1px var(--glass-outer), var(--specular), var(--shadow);
     }}
-    .brand img {{
-      width: 58px;
-      height: 58px;
-      border-radius: 50%;
-      border: 2px solid rgba(255, 255, 255, .78);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, .26);
-      object-fit: cover;
-      display: block;
-      transition: transform .2s ease, box-shadow .2s ease;
-    }}
-    .avatar-link {{
-      flex: 0 0 auto;
-      display: inline-block;
-      border-radius: 50%;
-      line-height: 0;
-    }}
-    .avatar-link:hover img {{
-      transform: scale(1.05);
-      box-shadow: 0 12px 32px rgba(81, 173, 237, .35);
-    }}
-    .brand span {{
-      display: block;
-      color: var(--muted);
-      font-size: 14px;
-    }}
-    .brand.shared-article {{
-      align-items: flex-start;
-    }}
-    .brand.shared-article h1 {{
-      max-width: min(820px, calc(100vw - 180px));
-      overflow-wrap: anywhere;
-    }}
-    .article-kicker {{
-      display: none;
-      margin-bottom: 8px;
-      color: var(--green);
+    .ctrl-btn {{
+      height: 36px;
+      min-width: 36px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
       font-size: 13px;
       font-weight: 700;
-    }}
-    .brand.shared-article .article-kicker {{
-      display: block;
-    }}
-    .theme-toggle,
-    .lang-toggle {{
-      flex: 0 0 auto;
-      min-width: 44px;
-      height: 38px;
       display: inline-grid;
       place-items: center;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      color: var(--text);
-      background: var(--panel);
       cursor: pointer;
-      box-shadow: 0 12px 28px rgba(0, 0, 0, .18);
+      transition: background .2s, transform .2s, border-color .2s;
     }}
-    .theme-toggle:hover,
-    .lang-toggle:hover {{
-      background: var(--panel-strong);
+    .ctrl-btn:hover {{
+      background: var(--glass-strong);
+      border-color: var(--glass-border);
+      transform: translateY(-1px);
     }}
-    h1 {{
-      margin: 0;
-      font-size: 34px;
-      line-height: 1.16;
-      font-weight: 700;
-      letter-spacing: 0;
-    }}
-    .intro {{
-      width: min(760px, 100%);
-      margin-bottom: 30px;
-    }}
-    .intro p {{
-      margin: 14px 0 0;
+    .route-status {{
+      min-height: 20px;
+      margin: 0 0 12px;
+      font-size: 13px;
       color: var(--muted);
-      font-size: 16px;
-      line-height: 1.8;
     }}
-    .actions {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 12px;
-      margin: 22px 0 30px;
-    }}
-    .recommend {{
-      min-height: 40px;
-      padding: 0 15px;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      color: var(--text);
-      background: var(--panel);
-      cursor: pointer;
-      font: inherit;
-    }}
-    .recommend:hover {{
-      background: var(--panel-strong);
-    }}
-    .recommend-result {{
-      color: var(--muted);
-      font-size: 14px;
-      line-height: 1.6;
-    }}
-    .share-target-note {{
-      display: none;
-      margin: 10px 0 0;
-      color: var(--muted);
-      font-size: 14px;
-      line-height: 1.7;
-    }}
-    .share-target-note.show {{
-      display: block;
-    }}
-    .grid {{
+    .route-layout {{
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1.55fr) minmax(260px, 1fr);
       gap: 18px;
+      align-items: stretch;
     }}
     .card {{
       position: relative;
-      min-height: 230px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      padding: 22px;
+      text-decoration: none;
       color: var(--text);
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      box-shadow: 0 22px 50px rgba(0, 0, 0, .28);
+      background: var(--glass);
+      -webkit-backdrop-filter: var(--blur);
+      backdrop-filter: var(--blur);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 0 0 1px var(--glass-outer), var(--specular), var(--shadow);
       overflow: hidden;
+      transition: transform .28s cubic-bezier(.34, 1.56, .64, 1), box-shadow .24s ease, border-color .22s ease, background .22s ease;
     }}
-    .card::before {{
+    .card:hover {{
+      transform: translateY(-4px);
+      background: var(--glass-strong);
+    }}
+    .card.recommended {{
+      border-color: rgba(81, 173, 237, .65);
+    }}
+    /* Primary Hero Route Card */
+    .card-primary {{
+      min-height: 310px;
+      padding: 36px 34px;
+      border-radius: 30px;
+    }}
+    .card-primary::before {{
+      content: "";
+      position: absolute;
+      inset: -40% -20% auto auto;
+      width: 340px;
+      height: 340px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(81, 173, 237, .28), rgba(120, 206, 121, .16) 52%, transparent 74%);
+      pointer-events: none;
+    }}
+    .card-primary::after {{
       content: "";
       position: absolute;
       inset: 0 0 auto;
       height: 4px;
-      background: var(--accent);
+      background: var(--accent-grad);
     }}
-    .card:hover {{
-      transform: translateY(-2px);
-      border-color: rgba(255, 255, 255, .32);
-      background: var(--panel-strong);
-    }}
-    .card.recommended {{
-      border-color: var(--accent);
-      box-shadow: 0 24px 58px rgba(0, 0, 0, .32), 0 0 0 1px var(--accent) inset;
-    }}
-    .card, .card:hover {{
-      transition: transform .2s ease, border-color .2s ease, background .2s ease;
-    }}
-    .card h2 {{
-      margin: 0;
-      font-size: 21px;
-      line-height: 1.3;
-      font-weight: 700;
-      letter-spacing: 0;
-    }}
-    .label {{
+    .badge {{
       display: inline-flex;
-      width: fit-content;
-      margin-bottom: 16px;
-      padding: 4px 9px;
-      border: 1px solid var(--accent);
-      border-radius: 999px;
-      color: var(--accent);
-      background: rgba(255, 255, 255, .06);
-      font-size: 12px;
-    }}
-    .card p {{
-      margin: 12px 0 18px;
-      color: var(--muted);
-      line-height: 1.72;
-      font-size: 14px;
-    }}
-    .open {{
-      display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 14px;
+      gap: 7px;
+      width: fit-content;
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 800;
+      letter-spacing: .04em;
+    }}
+    .badge-primary {{
+      background: linear-gradient(135deg, rgba(81, 173, 237, .22), rgba(120, 206, 121, .22));
+      border: 1px solid rgba(81, 173, 237, .45);
       color: var(--text);
-      text-decoration: none;
+    }}
+    .badge-primary::before {{
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #4cd964;
+      box-shadow: 0 0 10px #4cd964;
+    }}
+    .card-primary h2 {{
+      margin: 22px 0 10px;
+      font-family: "Noto Sans SC Black", "PingFang SC", sans-serif;
+      font-size: clamp(32px, 4.4vw, 48px);
+      line-height: 1.12;
+      background: var(--accent-grad);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }}
+    .primary-meta {{
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       font-size: 14px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }}
-    .open strong {{
+    .primary-footer {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      margin-top: 32px;
+      flex-wrap: wrap;
+    }}
+    .cta-btn {{
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 13px 26px;
+      border-radius: 999px;
+      background: var(--accent-grad);
+      border: 1px solid rgba(255, 255, 255, .52);
+      color: #fff;
+      font-size: 15.5px;
+      font-weight: 800;
+      text-decoration: none;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 12px 28px rgba(81, 173, 237, .38);
+      transition: transform .2s, filter .2s, box-shadow .2s;
+    }}
+    .card-primary:hover .cta-btn {{
+      transform: translateX(3px);
+      filter: brightness(1.04);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .65), 0 14px 34px rgba(81, 173, 237, .48);
+    }}
+    /* Backup Stack */
+    .backup-stack {{
+      display: grid;
+      grid-template-rows: 1fr 1fr;
+      gap: 18px;
+    }}
+    .card-backup {{
+      padding: 22px 24px;
+      border-radius: 24px;
+    }}
+    .badge-backup {{
+      background: rgba(140, 160, 185, .16);
+      border: 1px solid var(--glass-border);
+      color: var(--muted);
+    }}
+    .card-backup h2 {{
+      margin: 14px 0 6px;
+      font-size: 21px;
+      font-weight: 800;
+    }}
+    .backup-footer {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-top: 14px;
+    }}
+    .backup-meta {{
+      font-size: 13px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       overflow-wrap: anywhere;
-      font-weight: 500;
-      color: var(--text);
-      line-height: 1.5;
     }}
-    .open strong[data-target-label="true"] {{
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      overflow: hidden;
-    }}
-    .arrow {{
-      flex: 0 0 auto;
+    .arrow-pill {{
+      flex: none;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
       display: grid;
       place-items: center;
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
-      background: var(--accent);
-      color: var(--arrow-text);
-      font-weight: 700;
+      background: rgba(81, 173, 237, .16);
+      border: 1px solid var(--glass-border);
+      color: var(--text);
+      font-weight: 800;
+      transition: transform .22s, background .2s, color .2s;
     }}
-    .note {{
-      margin-top: 22px;
-      color: rgba(246, 248, 251, .68);
-      font-size: 13px;
+    .card-backup:hover .arrow-pill {{
+      transform: translateX(3px);
+      background: var(--accent-grad);
+      color: #fff;
+      border-color: rgba(255, 255, 255, .45);
     }}
     @media (max-width: 820px) {{
-      main {{ align-items: start; padding-top: 34px; }}
-      .topbar {{ align-items: flex-start; }}
-      .controls {{ margin-top: 2px; }}
-      .grid {{ grid-template-columns: 1fr; }}
-      h1 {{ font-size: 29px; }}
-      .brand.shared-article h1 {{ max-width: calc(100vw - 140px); }}
-      .card {{ min-height: 190px; }}
+      main {{ padding: 28px 16px; }}
+      .topbar {{ flex-wrap: wrap; align-items: center; margin-bottom: 22px; }}
+      .avatar-link {{ width: 60px; height: 60px; }}
+      .route-layout {{ grid-template-columns: 1fr; }}
+      .card-primary {{ min-height: 240px; padding: 26px 24px; border-radius: 26px; }}
+      .backup-stack {{ grid-template-rows: auto auto; gap: 14px; }}
     }}
   </style>
 </head>
@@ -771,57 +851,68 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
       <div class="topbar">
         <div class="brand">
           <a class="avatar-link" href="/admin/" title="进入博客后台" aria-label="进入博客后台"><img src="{html.escape(avatar_path, quote=True)}" alt="ORI2333"></a>
-          <div>
+          <div class="brand-copy">
             <span class="article-kicker" data-i18n="articleKicker">分享文章</span>
             <h1 id="page-title">ORI2333's Blog</h1>
-            <span data-i18n="subtitle">选择一条适合当前网络环境的阅读线路</span>
+            <p class="welcome-line" aria-live="polite"><span id="typewriter-text"></span><span class="type-cursor" aria-hidden="true"></span></p>
           </div>
         </div>
         <div class="controls" aria-label="页面设置">
-          <button class="lang-toggle" type="button" aria-label="Switch language" title="Switch language">EN</button>
-          <button class="theme-toggle" type="button" aria-label="切换黑白主题" title="切换黑白主题">☾</button>
+          <button class="ctrl-btn lang-toggle" type="button" aria-label="Switch language" title="Switch language">EN</button>
+          <button class="ctrl-btn theme-toggle" type="button" aria-label="切换主题" title="切换深浅玻璃">☾</button>
         </div>
       </div>
-      <div class="intro">
-        <p data-i18n="intro">这里提供同一份博客内容的多个访问线路。如果当前网络加载较慢，可以切换到另一条线路继续阅读。</p>
-        <p class="share-target-note" data-i18n="targetInstruction">请选择一条访问线路开始阅读这篇文章。</p>
+
+      <p id="route-status" class="route-status" hidden></p>
+
+      <div class="route-layout">
+        <a class="card card-primary open"
+           href="{html.escape(primary['href'], quote=True)}"
+           data-route="{html.escape(primary['key'], quote=True)}"
+           data-title-zh="{html.escape(primary['title_zh'], quote=True)}"
+           data-title-en="{html.escape(primary['title_en'], quote=True)}"
+           data-label-zh="{html.escape(primary['label_zh'], quote=True)}"
+           data-label-en="{html.escape(primary['label_en'], quote=True)}"
+           data-open-zh="{html.escape(primary['cta_zh'], quote=True)}"
+           data-open-en="{html.escape(primary['cta_en'], quote=True)}">
+          <div>
+            <span class="badge badge-primary" data-label>{html.escape(primary['label_zh'])}</span>
+            <h2 data-title>{html.escape(primary['title_zh'])}</h2>
+            <span class="primary-meta">{html.escape(primary['meta'])}</span>
+          </div>
+          <div class="primary-footer">
+            <span class="cta-btn"><strong data-cta>{html.escape(primary['cta_zh'])}</strong><span aria-hidden="true">→</span></span>
+          </div>
+        </a>
+
+        <div class="backup-stack">
+          {backup_html}
+        </div>
       </div>
-      <div class="actions">
-        <button class="recommend" type="button" data-i18n="recommend">自动推荐线路</button>
-        <span class="recommend-result" data-i18n="recommendHint">根据当前网络自动判断更适合的访问入口。</span>
-      </div>
-      <div class="grid">
-        {card_html}
-      </div>
-      <p class="note" data-i18n="note">提示：如果某个入口加载慢，切换到另一个线路即可。</p>
     </section>
   </main>
   <script>
     (function () {{
       var root = document.documentElement;
-      var key = "ori_blog_gateway_theme";
-      var button = document.querySelector(".theme-toggle");
-      function apply(theme) {{
-        root.dataset.theme = theme;
-        if (button) button.textContent = theme === "light" ? "☀" : "☾";
+      var themeKey = "ori_blog_gateway_theme";
+      var themeBtn = document.querySelector(".theme-toggle");
+      function applyTheme(t) {{
+        root.dataset.theme = t;
+        if (themeBtn) themeBtn.textContent = t === "light" ? "☀" : "☾";
       }}
-      var saved = localStorage.getItem(key);
-      var initial = saved || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
-      apply(initial);
-      if (button) {{
-        button.addEventListener("click", function () {{
+      applyTheme(root.dataset.theme || localStorage.getItem(themeKey) || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+      if (themeBtn) {{
+        themeBtn.addEventListener("click", function () {{
           var next = root.dataset.theme === "light" ? "dark" : "light";
-          localStorage.setItem(key, next);
-          apply(next);
+          localStorage.setItem(themeKey, next);
+          applyTheme(next);
         }});
       }}
-    }})();
-    (function () {{
-      var root = document.documentElement;
+
       var langKey = "ori_blog_gateway_lang";
-      var langButton = document.querySelector(".lang-toggle");
-      var recommendButton = document.querySelector(".recommend");
-      var recommendResult = document.querySelector(".recommend-result");
+      var langBtn = document.querySelector(".lang-toggle");
+      var statusEl = document.getElementById("route-status");
+      var typeEl = document.getElementById("typewriter-text");
       var cards = Array.prototype.slice.call(document.querySelectorAll(".card"));
       var routeBases = {{
         hk: {json.dumps(hk_url, ensure_ascii=False)},
@@ -832,48 +923,37 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
       var targetId = readShortId();
       var targetPath = readTargetPath();
       var targetTitle = "";
+      var typeTimer = null;
+
       var text = {{
         zh: {{
-          subtitle: "选择一条适合当前网络环境的阅读线路",
-          intro: "这里提供同一份博客内容的多个访问线路。如果当前网络加载较慢，可以切换到另一条线路继续阅读。",
+          welcome: "欢迎进入博客",
           articleKicker: "分享文章",
-          targetSubtitle: "请选择一条适合当前网络的阅读线路",
-          targetIntro: "你打开的是一篇分享文章。下方三条线路都指向同一篇内容，选择当前网络下更顺手的一条即可。",
-          targetInstruction: "如果某条线路加载较慢，可以返回这里切换到另一条线路继续阅读。",
-          recommend: "自动推荐线路",
-          recommendHint: "根据当前网络自动判断更适合的访问入口。",
-          targetReady: "请选择下方任意线路打开文章。",
           resolvingShort: "正在解析分享文章...",
-          shortMissing: "这个短链接暂时没有找到对应文章，请从站点首页选择线路访问。",
-          checking: "正在检测当前网络...",
-          recommended: "推荐：",
-          fallbackEdge: "检测服务暂不可用，已根据浏览器语言和时区优先推荐腾讯云 CDN 线路。",
-          fallbackHk: "检测服务暂不可用，建议先使用香港站点；如果加载慢再切换线路。",
-          error: "暂时无法完成自动检测，请手动选择访问线路。",
-          note: "提示：如果某个入口加载慢，切换到另一个线路即可。"
+          shortMissing: "这个短链接暂未找到对应文章。"
         }},
         en: {{
-          subtitle: "Choose the best route for your current network",
-          intro: "This page offers multiple routes to the same blog. If one route loads slowly, switch to another and keep reading.",
+          welcome: "Welcome to the Blog",
           articleKicker: "Shared Post",
-          targetSubtitle: "Choose the best reading route for your network",
-          targetIntro: "You opened a shared post. All three routes point to the same article, so pick the one that works best right now.",
-          targetInstruction: "If one route loads slowly, come back here and switch to another route.",
-          recommend: "Recommend route",
-          recommendHint: "Automatically choose a route based on your current network.",
-          targetReady: "Choose any route below to open the article.",
-          resolvingShort: "Resolving the shared post...",
-          shortMissing: "This short link does not match an article yet. Please choose a route from the gateway.",
-          checking: "Checking your network...",
-          recommended: "Recommended: ",
-          fallbackEdge: "The detection service is unavailable, so Tencent Cloud CDN is suggested based on language and timezone.",
-          fallbackHk: "The detection service is unavailable. Try the Hong Kong route first, then switch if it is slow.",
-          error: "Automatic detection is unavailable right now. Please choose a route manually.",
-          note: "Tip: if one route is slow, switch to another route."
+          resolvingShort: "Resolving shared post...",
+          shortMissing: "This short link was not found."
         }}
       }};
-      function currentLang() {{
-        return root.dataset.lang === "en" ? "en" : "zh";
+
+      function currentLang() {{ return root.dataset.lang === "en" ? "en" : "zh"; }}
+      function startTypewriter(phrase) {{
+        if (!typeEl) return;
+        clearInterval(typeTimer);
+        typeEl.textContent = "";
+        var i = 0;
+        typeTimer = setInterval(function () {{
+          i += 1;
+          typeEl.textContent = phrase.slice(0, i);
+          if (i >= phrase.length) {{
+            clearInterval(typeTimer);
+            typeTimer = null;
+          }}
+        }}, 120);
       }}
       function normalizePath(path) {{
         path = "/" + String(path || "").replace(/^\\/+/, "");
@@ -885,54 +965,25 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
         if (prefix && normalized.toLowerCase().indexOf(prefix.toLowerCase() + "/") === 0) {{
           return normalizePath(normalized.slice(prefix.length));
         }}
-        if (prefix && normalized.toLowerCase() === prefix.toLowerCase()) {{
-          return "/";
-        }}
+        if (prefix && normalized.toLowerCase() === prefix.toLowerCase()) return "/";
         return normalized;
       }}
       function readablePath(path) {{
-        try {{
-          return decodeURIComponent(String(path || "").replace(/\\+/g, "%20"));
-        }} catch (error) {{
-          return path;
-        }}
-      }}
-      function articleTitleFromPath(path) {{
-        var parts = stripBlogPrefix(path).split("/").filter(Boolean);
-        var last = parts.length ? parts[parts.length - 1] : "";
-        if (!last && parts.length > 1) last = parts[parts.length - 2];
-        last = readablePath(last).replace(/\\/index\\.html$/i, "").replace(/\\.html$/i, "");
-        last = last.replace(/^\\d{{4}}-\\d{{2}}-\\d{{2}}-/, "");
-        return last || "ORI2333's Blog";
-      }}
-      function fullReadableUrl(href) {{
-        try {{
-          var url = new URL(href);
-          return url.hostname + readablePath(url.pathname).replace(/\\/index\\.html$/i, "/");
-        }} catch (error) {{
-          return href;
-        }}
+        try {{ return decodeURIComponent(String(path || "").replace(/\\+/g, "%20")); }} catch (e) {{ return path; }}
       }}
       function readShortId() {{
-        var pathMatch = location.pathname.match(/^\\/s\\/([a-z0-9]+)\\/?$/i);
-        if (pathMatch) return pathMatch[1].toLowerCase();
-        var params = new URLSearchParams(location.search);
-        var id = params.get("s") || params.get("id") || "";
+        var m = location.pathname.match(/^\\/s\\/([a-z0-9]+)\\/?$/i);
+        if (m) return m[1].toLowerCase();
+        var id = new URLSearchParams(location.search).get("s") || new URLSearchParams(location.search).get("id") || "";
         return /^[a-z0-9]+$/i.test(id) ? id.toLowerCase() : "";
       }}
       function readTargetPath() {{
-        var hash = location.hash || "";
-        if (hash.indexOf("#/") === 0) {{
-          return stripBlogPrefix(readablePath(hash.slice(1).split(/[?#]/)[0] || "/"));
-        }}
-        var params = new URLSearchParams(location.search);
-        var target = params.get("target") || params.get("to") || "";
-        if (!target) return "";
-        try {{
-          return stripBlogPrefix(readablePath(new URL(target, location.href).pathname || "/"));
-        }} catch (error) {{
-          return stripBlogPrefix(readablePath(String(target).split(/[?#]/)[0] || "/"));
-        }}
+        var h = location.hash || "";
+        if (h.indexOf("#/") === 0) return stripBlogPrefix(readablePath(h.slice(1).split(/[?#]/)[0] || "/"));
+        var t = new URLSearchParams(location.search).get("target") || new URLSearchParams(location.search).get("to") || "";
+        if (!t) return "";
+        try {{ return stripBlogPrefix(readablePath(new URL(t, location.href).pathname || "/")); }}
+        catch (e) {{ return stripBlogPrefix(readablePath(String(t).split(/[?#]/)[0] || "/")); }}
       }}
       function routeUrl(base, path) {{
         var url = new URL(base, location.href);
@@ -942,126 +993,86 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
         url.pathname = ((basePath ? basePath + "/" : "/") + cleanPath).replace(/\\/{{2,}}/g, "/");
         return url.toString();
       }}
-      function updateTargetHint() {{
-        if (targetPath && recommendResult) recommendResult.textContent = text[currentLang()].targetReady;
-      }}
       function applySharedArticleMode() {{
         if (!targetPath) return;
-        var lang = currentLang();
-        var title = targetTitle || articleTitleFromPath(targetPath);
+        var title = targetTitle || "ORI2333's Blog";
         var brand = document.querySelector(".brand");
         var pageTitle = document.getElementById("page-title");
-        var subtitle = document.querySelector("[data-i18n='subtitle']");
-        var intro = document.querySelector("[data-i18n='intro']");
-        var note = document.querySelector(".share-target-note");
-        document.title = title + " - 选择阅读线路";
+        document.title = title;
         if (brand) brand.classList.add("shared-article");
         if (pageTitle) pageTitle.textContent = title;
-        if (subtitle) subtitle.textContent = text[lang].targetSubtitle;
-        if (intro) intro.textContent = text[lang].targetIntro;
-        if (note) {{
-          note.classList.add("show");
-          note.textContent = text[lang].targetInstruction;
-        }}
-        updateTargetHint();
-      }}
-      function resolveShortTarget() {{
-        if (!targetId || targetPath) return;
-        var lang = currentLang();
-        if (recommendResult) recommendResult.textContent = text[lang].resolvingShort;
-        fetch("/share-map.json", {{ cache: "no-store" }})
-          .then(function (res) {{ if (!res.ok) throw new Error("missing share map"); return res.json(); }})
-          .then(function (data) {{
-            var item = data && data.posts ? data.posts[targetId] : null;
-            if (!item || !item.path) throw new Error("missing short link");
-            targetPath = stripBlogPrefix(item.path);
-            targetTitle = item.title || "";
-            applyTargetRoutes();
-          }})
-          .catch(function () {{
-            if (recommendResult) recommendResult.textContent = text[currentLang()].shortMissing;
-          }});
+        if (statusEl) statusEl.hidden = true;
       }}
       function applyTargetRoutes() {{
         if (!targetPath) return;
         cards.forEach(function (card) {{
           var base = routeBases[card.dataset.route];
-          var link = card.querySelector("a.open");
-          var label = card.querySelector("a.open strong");
-          if (!base || !link) return;
-          var href = routeUrl(base, targetPath);
-          link.href = href;
-          if (label) {{
-            var lang = currentLang();
-            label.textContent = card.getAttribute("data-open-" + lang) || text[lang].targetReady;
-            label.title = fullReadableUrl(href);
-            label.setAttribute("data-target-label", "true");
-          }}
+          if (base) card.href = routeUrl(base, targetPath);
         }});
         applySharedArticleMode();
       }}
+      function resolveShortTarget() {{
+        if (!targetId || targetPath) return;
+        if (statusEl) {{
+          statusEl.hidden = false;
+          statusEl.textContent = text[currentLang()].resolvingShort;
+        }}
+        fetch("/share-map.json", {{ cache: "no-store" }})
+          .then(function (r) {{ if (!r.ok) throw new Error("missing"); return r.json(); }})
+          .then(function (data) {{
+            var item = data && data.posts ? data.posts[targetId] : null;
+            if (!item || !item.path) throw new Error("missing");
+            targetPath = stripBlogPrefix(item.path);
+            targetTitle = item.title || "";
+            applyTargetRoutes();
+          }})
+          .catch(function () {{
+            if (statusEl) {{
+              statusEl.hidden = false;
+              statusEl.textContent = text[currentLang()].shortMissing;
+            }}
+          }});
+      }}
       function applyLang(lang) {{
         root.dataset.lang = lang;
-        if (langButton) langButton.textContent = lang === "zh" ? "EN" : "中";
         document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-        document.querySelectorAll("[data-i18n]").forEach(function (node) {{
-          var key = node.getAttribute("data-i18n");
-          if (text[lang][key]) node.textContent = text[lang][key];
+        if (langBtn) langBtn.textContent = lang === "zh" ? "EN" : "中";
+        document.querySelectorAll("[data-i18n]").forEach(function (n) {{
+          var k = n.getAttribute("data-i18n");
+          if (text[lang][k]) n.textContent = text[lang][k];
         }});
         cards.forEach(function (card) {{
-          card.querySelector("[data-title]").textContent = card.getAttribute("data-title-" + lang);
-          card.querySelector("[data-label]").textContent = card.getAttribute("data-label-" + lang);
-          card.querySelector("[data-desc]").textContent = card.getAttribute("data-desc-" + lang);
+          var t = card.querySelector("[data-title]");
+          var l = card.querySelector("[data-label]");
+          var c = card.querySelector("[data-cta]");
+          if (t) t.textContent = card.getAttribute("data-title-" + lang);
+          if (l) l.textContent = card.getAttribute("data-label-" + lang);
+          if (c) c.textContent = card.getAttribute("data-open-" + lang);
         }});
-        if (targetPath) {{
-          applyTargetRoutes();
-        }} else if (targetId) {{
-          if (recommendResult) recommendResult.textContent = text[lang].resolvingShort;
-        }} else {{
-          updateTargetHint();
-        }}
+        if (!targetPath) startTypewriter(text[lang].welcome);
+        else applyTargetRoutes();
       }}
-      function setRecommended(target, reason) {{
-        var lang = currentLang();
-        cards.forEach(function (card) {{
-          card.classList.toggle("recommended", card.dataset.route === target);
-        }});
-        var card = cards.find(function (item) {{ return item.dataset.route === target; }});
-        if (recommendResult && card) {{
-          recommendResult.textContent = text[lang].recommended + card.getAttribute("data-title-" + lang) + (reason ? "，" + reason : "");
-        }}
-      }}
-      function fallbackRecommend() {{
-        var lang = currentLang();
-        var timezone = "";
-        try {{ timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; }} catch (error) {{}}
-        var browserLang = (navigator.language || "").toLowerCase();
-        var cdnPreferred = timezone === "Asia/Shanghai" || browserLang === "zh-cn";
-        setRecommended(cdnPreferred ? "edge" : "hk", cdnPreferred ? text[lang].fallbackEdge : text[lang].fallbackHk);
-      }}
+
       var savedLang = localStorage.getItem(langKey) || ((navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en");
       applyLang(savedLang);
       resolveShortTarget();
-      if (langButton) {{
-        langButton.addEventListener("click", function () {{
+
+      // Quietly highlight recommended route border without adding noisy text
+      fetch("/api/recommend", {{ cache: "no-store" }})
+        .then(function (r) {{ if (!r.ok) return null; return r.json(); }})
+        .then(function (d) {{
+          if (!d || !d.target) return;
+          cards.forEach(function (card) {{
+            card.classList.toggle("recommended", card.dataset.route === d.target);
+          }});
+        }})
+        .catch(function () {{}});
+
+      if (langBtn) {{
+        langBtn.addEventListener("click", function () {{
           var next = currentLang() === "zh" ? "en" : "zh";
           localStorage.setItem(langKey, next);
           applyLang(next);
-        }});
-      }}
-      if (recommendButton) {{
-        recommendButton.addEventListener("click", function () {{
-          var lang = currentLang();
-          if (recommendResult) recommendResult.textContent = text[lang].checking;
-          fetch("/api/recommend", {{ cache: "no-store" }})
-            .then(function (res) {{ if (!res.ok) throw new Error("bad status"); return res.json(); }})
-            .then(function (data) {{
-              var reason = currentLang() === "en" ? (data.reason_en || data.reason || "") : (data.reason_zh || data.reason || "");
-              setRecommended(data.target || "hk", reason);
-            }})
-            .catch(function () {{
-              fallbackRecommend();
-            }});
         }});
       }}
     }})();
@@ -1071,18 +1082,25 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
 """
 
 
-def gateway_card(card: dict[str, str]) -> str:
-    return f"""<article class="card" data-route="{html.escape(card['key'], quote=True)}" data-title-zh="{html.escape(card['title_zh'], quote=True)}" data-title-en="{html.escape(card['title_en'], quote=True)}" data-label-zh="{html.escape(card['label_zh'], quote=True)}" data-label-en="{html.escape(card['label_en'], quote=True)}" data-desc-zh="{html.escape(card['desc_zh'], quote=True)}" data-desc-en="{html.escape(card['desc_en'], quote=True)}" data-open-zh="{html.escape(card['open_zh'], quote=True)}" data-open-en="{html.escape(card['open_en'], quote=True)}" style="--accent: {card['accent']}">
-          <div>
-            <span class="label" data-label>{html.escape(card['label_zh'])}</span>
-            <h2 data-title>{html.escape(card['title_zh'])}</h2>
-            <p data-desc>{html.escape(card['desc_zh'])}</p>
-          </div>
-          <a class="open" href="{html.escape(card['href'], quote=True)}">
-            <strong>{html.escape(card['meta'])}</strong>
-            <span class="arrow">→</span>
-          </a>
-        </article>"""
+def gateway_backup_card(card: dict[str, str]) -> str:
+    return f"""<a class="card card-backup open"
+           href="{html.escape(card['href'], quote=True)}"
+           data-route="{html.escape(card['key'], quote=True)}"
+           data-title-zh="{html.escape(card['title_zh'], quote=True)}"
+           data-title-en="{html.escape(card['title_en'], quote=True)}"
+           data-label-zh="{html.escape(card['label_zh'], quote=True)}"
+           data-label-en="{html.escape(card['label_en'], quote=True)}"
+           data-open-zh="{html.escape(card['open_zh'], quote=True)}"
+           data-open-en="{html.escape(card['open_en'], quote=True)}">
+            <div>
+              <span class="badge badge-backup" data-label>{html.escape(card['label_zh'])}</span>
+              <h2 data-title>{html.escape(card['title_zh'])}</h2>
+            </div>
+            <div class="backup-footer">
+              <span class="backup-meta">{html.escape(card['meta'])}</span>
+              <span class="arrow-pill" aria-hidden="true">→</span>
+            </div>
+          </a>"""
 
 
 def make_archive(public_dir: Path, archive: Path) -> None:
