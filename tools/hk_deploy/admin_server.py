@@ -484,9 +484,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "public, max-age=86400" if path.name == "studio.css" else "private, max-age=86400")
+        self.send_header("Cache-Control", "public, max-age=86400, immutable" if path_has_version(self.path) else "no-cache")
         self.end_headers()
         self.wfile.write(data)
+
+
+def path_has_version(raw_path: str) -> bool:
+    return "v=" in raw_path
 
 
 def connect() -> sqlite3.Connection:
@@ -1428,7 +1432,7 @@ def write_page(csrf_token: str) -> str:
           </div>
         </div>
 
-        <script src="/admin/assets/marked.min.js"></script>
+        <script src="{asset_url('marked.min.js')}"></script>
     """
     return layout("写作与上传", body, head=head, active="write")
 
@@ -1642,6 +1646,20 @@ def password_page(message: str = "") -> str:
     )
 
 
+_ASSET_VER_CACHE: dict[str, str] = {}
+
+
+def asset_url(name: str) -> str:
+    ver = _ASSET_VER_CACHE.get(name)
+    if not ver:
+        try:
+            ver = hashlib.sha256((ADMIN_ASSETS_DIR / name).read_bytes()).hexdigest()[:10]
+        except OSError:
+            ver = "1"
+        _ASSET_VER_CACHE[name] = ver
+    return f"/admin/assets/{name}?v={ver}"
+
+
 def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
     def cls(name: str) -> str:
         return "dock-item active" if active == name else "dock-item"
@@ -1683,7 +1701,7 @@ def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
             </form>
           </div>
         </nav>
-        <script src="/admin/assets/studio.js"></script>
+        <script src="{asset_url('studio.js')}"></script>
         """,
         head=head,
     )
@@ -1699,7 +1717,7 @@ def base_page(title: str, body: str, head: str = "") -> str:
   <title>{escape(title)} - ORI Studio</title>
   <link rel="icon" href="/blog/images/theme/头像.jpg">
   <script>(function(){{try{{var t=localStorage.getItem('ori_blog_admin_theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);var s=localStorage.getItem('ori_blog_admin_dock_side')||'left';document.documentElement.setAttribute('data-dock-side',s==='right'?'right':'left');}}catch(e){{}}}})();</script>
-  <link rel="stylesheet" href="/admin/assets/studio.css">
+  <link rel="stylesheet" href="{asset_url('studio.css')}">
   {head}
 </head>
 <body>{body}</body>
