@@ -839,6 +839,21 @@ html[data-theme="dark"] .badge-draft {
   transform: scale(1.04);
 }
 html[data-theme="dark"] .post-draft-btn:hover { color: #ffd082; }
+.badge-hidden {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(167, 139, 250, .22);
+  color: #6d28d9;
+  font-weight: 700;
+}
+html[data-theme="dark"] .badge-hidden {
+  color: #d8b4fe;
+}
+.post-draft-btn.hide:hover {
+  background: rgba(167, 139, 250, .22);
+  color: #6d28d9;
+}
+html[data-theme="dark"] .post-draft-btn.hide:hover { color: #d8b4fe; }
 .post-draft-btn.pub {
   background: linear-gradient(135deg, rgba(81, 173, 237, .22), rgba(120, 206, 121, .22));
   color: var(--accent-blue);

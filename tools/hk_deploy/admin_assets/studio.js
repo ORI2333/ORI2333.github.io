@@ -507,6 +507,7 @@
     const saveStateEl = document.getElementById("save-state");
     const wordCountEl = document.getElementById("word-count");
     const btnSave = document.getElementById("btn-save-post");
+    const btnHide = document.getElementById("btn-hide-post");
     const btnDelete = document.getElementById("btn-delete-post");
     const btnHistory = document.getElementById("btn-post-history");
     const btnOpenTrash = document.getElementById("btn-open-trash");
@@ -530,6 +531,7 @@
     let filterMode = "all";
     let currentFilename = "";
     let currentIsNew = true;
+    let currentHidden = false;
     let currentExtra = {};
     let dirty = false;
     let previewTimer = null;
@@ -547,7 +549,8 @@
     function updateMetaSummary() {
       if (!metaSummary) return;
       const parts = [];
-      if (fDraft && fDraft.checked) parts.push("草稿");
+      if (currentHidden) parts.push("已下架（仅服务器私密保存）");
+      else if (fDraft && fDraft.checked) parts.push("草稿");
       else parts.push("正式发布");
       if (fCategories && fCategories.value.trim()) parts.push(fCategories.value.trim());
       if (fTags && fTags.value.trim()) parts.push(fTags.value.split(",").filter(Boolean).length + " 标签");
@@ -618,11 +621,39 @@
       }, 180);
     }
 
+    async function togglePostHidden(fname, toHidden) {
+      try {
+        const res = await apiPostJson("/admin/api/post/hide", { filename: fname, hidden: toHidden });
+        if (!currentIsNew && currentFilename === fname) {
+          currentHidden = Boolean(res.hidden);
+          if (btnHide) btnHide.textContent = currentHidden ? "恢复上架" : "下架隐藏";
+          if (fDraft && !toHidden) fDraft.checked = false;
+          updateMetaSummary();
+        }
+        await loadPosts();
+        refreshStatus();
+        const msg = toHidden
+          ? "已下架（仅保存在服务器私密目录，不会推送到公开 GitHub）。\n是否立即发布主站使文章从线上消失（约 3 秒）？"
+          : "已恢复为正式文章。\n是否立即发布主站使其重新上线（约 3 秒）？";
+        if (confirm(msg)) {
+          if (jobDrawer) jobDrawer.hidden = false;
+          await apiPostJson("/admin/api/publish", {});
+          toast(toHidden ? "正在发布主站以移除下架文章..." : "正在发布主站以上线文章...", "");
+          startJobPolling();
+        } else {
+          toast(toHidden ? "已下架，稍后点「1. 发布主站」生效" : "已恢复，稍后点「1. 发布主站」生效", "ok");
+        }
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
     function renderPostList() {
       const q = (searchEl ? searchEl.value : "").trim().toLowerCase();
       const filtered = allPosts.filter((p) => {
-        if (filterMode === "draft" && !p.draft) return false;
-        if (filterMode === "published" && p.draft) return false;
+        if (filterMode === "hidden" && !p.hidden) return false;
+        if (filterMode === "draft" && (p.hidden || !p.draft)) return false;
+        if (filterMode === "published" && (p.hidden || p.draft)) return false;
         if (!q) return true;
         const hay = (p.title + " " + p.filename + " " + (p.tags || []).join(" ") + " " + (p.categories || []).join(" ")).toLowerCase();
         return hay.includes(q);
@@ -634,34 +665,48 @@
       postListEl.innerHTML = filtered
         .map((p) => {
           const active = !currentIsNew && p.filename === currentFilename ? " active" : "";
-          const draftBadge = p.draft ? '<span class="badge-draft">草稿</span>' : "";
+          const badge = p.hidden
+            ? '<span class="badge-hidden">已下架</span>'
+            : (p.draft ? '<span class="badge-draft">草稿</span>' : "");
           const cat = (p.categories || []).join(" / ");
-          const toggleLabel = p.draft ? "上线" : "转草稿";
-          const nextDraft = p.draft ? "0" : "1";
+          const actionBtn = p.hidden
+            ? '<button type="button" class="post-draft-btn pub" data-hide-act="0" data-hide-file="' + escHtml(p.filename) + '">上架</button>'
+            : (p.draft
+              ? '<button type="button" class="post-draft-btn pub" data-toggle-draft="0" data-draft-file="' + escHtml(p.filename) + '">上线</button>'
+              : '<button type="button" class="post-draft-btn hide" data-hide-act="1" data-hide-file="' + escHtml(p.filename) + '">下架</button>');
           return (
             '<div class="post-item' + active + '" role="button" tabindex="0" data-name="' + escHtml(p.filename) + '">' +
             '<span class="post-item-title">' + escHtml(p.title) + "</span>" +
-            '<span class="post-item-meta">' + draftBadge +
+            '<span class="post-item-meta">' + badge +
             "<span>" + escHtml((p.date || "").slice(0, 10)) + "</span>" +
             (cat ? "<span>· " + escHtml(cat) + "</span>" : "") +
-            '<button type="button" class="post-draft-btn' + (p.draft ? " pub" : "") + '" data-toggle-draft="' + nextDraft + '" data-draft-file="' + escHtml(p.filename) + '">' + toggleLabel + "</button>" +
+            actionBtn +
             "</span></div>"
           );
         })
         .join("");
       postListEl.querySelectorAll(".post-item").forEach((btn) => {
         btn.addEventListener("click", (e) => {
-          if (e.target.closest("[data-toggle-draft]")) return;
+          if (e.target.closest("[data-toggle-draft],[data-hide-act]")) return;
           const name = btn.getAttribute("data-name");
           if (dirty && !confirm("当前改动尚未保存，确定切换文章？")) return;
           loadPost(name);
         });
         btn.addEventListener("keydown", (e) => {
           if (e.key === "Enter" || e.key === " ") {
-            if (e.target.closest("[data-toggle-draft]")) return;
+            if (e.target.closest("[data-toggle-draft],[data-hide-act]")) return;
             e.preventDefault();
             btn.click();
           }
+        });
+      });
+      postListEl.querySelectorAll("[data-hide-act]").forEach((hbtn) => {
+        hbtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const fname = hbtn.getAttribute("data-hide-file");
+          const toHidden = hbtn.getAttribute("data-hide-act") === "1";
+          hbtn.disabled = true;
+          try { await togglePostHidden(fname, toHidden); } finally { hbtn.disabled = false; }
         });
       });
       postListEl.querySelectorAll("[data-toggle-draft]").forEach((tbtn) => {
@@ -702,6 +747,7 @@
     function fillEditor(post) {
       currentFilename = post.filename || "";
       currentIsNew = !post.filename;
+      currentHidden = Boolean(post.hidden);
       currentExtra = post.extra || {};
       const m = post.meta || {};
       fTitle.value = m.title || "";
@@ -715,6 +761,10 @@
       fBody.value = post.body || "";
       if (btnDelete) btnDelete.disabled = currentIsNew;
       if (btnHistory) btnHistory.disabled = currentIsNew;
+      if (btnHide) {
+        btnHide.disabled = currentIsNew;
+        btnHide.textContent = currentHidden ? "恢复上架" : "下架隐藏";
+      }
       updateCoverThumb();
       updateMetaSummary();
       updateWordCount();
@@ -782,6 +832,7 @@
         old_filename: currentIsNew ? "" : currentFilename,
         is_new: currentIsNew,
         overwrite: !currentIsNew,
+        hidden: currentHidden,
         meta: {
           title,
           date: fDate.value.trim() || formatLocalNow(),
@@ -925,6 +976,10 @@
     });
     if (btnNew) btnNew.addEventListener("click", newPost);
     if (btnSave) btnSave.addEventListener("click", saveCurrentPost);
+    if (btnHide) btnHide.addEventListener("click", () => {
+      if (currentIsNew || !currentFilename) return;
+      togglePostHidden(currentFilename, !currentHidden);
+    });
     if (btnDelete) btnDelete.addEventListener("click", deleteCurrentPost);
 
     // Trash modal
@@ -1531,7 +1586,7 @@
           ["HTTPS 证书 (" + ((d.ssl && d.ssl.domain) || "-") + ")", '<span class="status-pill ' + sslCls + '">' + escHtml(sslDays) + "</span>"],
           ["累计流量 (入 / 出)", escHtml(d.net.rx_gb + " GB / " + d.net.tx_gb + " GB")],
           ["运行环境", escHtml("Node " + rt.node + " · Python " + rt.python)],
-          ["博客文章 / 草稿 / 评论 / 总阅读", escHtml((b.posts || 0) + " 篇 · " + (b.drafts || 0) + " 草稿 · " + (b.comments || 0) + " 条 · " + (b.total_views || 0) + " 次")],
+          ["博客文章 / 已下架 / 草稿 / 评论 / 总阅读", escHtml((b.posts || 0) + " 篇 · " + (b.hidden || 0) + " 下架 · " + (b.drafts || 0) + " 草稿 · " + (b.comments || 0) + " 条 · " + (b.total_views || 0) + " 次")],
           ["SQLite 数据库体积", escHtml((b.db_kb || 0) + " KB")],
           ["每周自动备份", escHtml(ab.count ? (ab.count + " 份（最新 " + ab.latest_at + " · " + ab.latest_kb + " KB）") : "暂无快照")],
         ]

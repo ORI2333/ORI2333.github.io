@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover
 SOURCE_REPO = Path(os.environ.get("ORI_BLOG_SOURCE_DIR", "/srv/ori-blog-source"))
 WEB_ROOT = Path(os.environ.get("ORI_BLOG_WEB_ROOT", "/var/www/ori2333-blog"))
 TRASH_DIR = Path(os.environ.get("ORI_BLOG_TRASH_DIR", "/var/lib/ori-blog-admin/trash"))
+HIDDEN_DIR = Path(os.environ.get("ORI_BLOG_HIDDEN_DIR", "/var/lib/ori-blog-admin/hidden"))
 BACKUP_DIR = Path(os.environ.get("ORI_BLOG_BACKUP_DIR", "/var/lib/ori-blog-admin/config-backups"))
 AUTO_BACKUP_DIR = Path(os.environ.get("ORI_BLOG_AUTO_BACKUP_DIR", "/var/lib/ori-blog-admin/backups"))
 STATE_PATH = Path(os.environ.get("ORI_BLOG_STATE_PATH", "/var/lib/ori-blog-admin/studio-state.json"))
@@ -86,15 +87,26 @@ def drafts_dir() -> Path:
     return SOURCE_REPO / "source" / "_drafts"
 
 
-def _locate_post_path(raw_name: str) -> tuple[str, Path, bool]:
-    """Locate a post in source/_posts or source/_drafts. Returns (safe_name, path, is_in_drafts)."""
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
+def _locate_post_path(raw_name: str) -> tuple[str, Path, str]:
+    """Locate a post across posts, drafts, and private hidden storage. Returns (safe_name, path, state)."""
     name = safe_post_filename(raw_name)
     pub_path = posts_dir() / name
     if pub_path.exists() and pub_path.is_file():
-        return name, pub_path, False
+        return name, pub_path, "published"
     draft_path = drafts_dir() / name
     if draft_path.exists() and draft_path.is_file():
-        return name, draft_path, True
+        return name, draft_path, "draft"
+    hidden_path = (HIDDEN_DIR / name).resolve()
+    if hidden_path.parent == HIDDEN_DIR.resolve() and hidden_path.exists() and hidden_path.is_file():
+        return name, hidden_path, "hidden"
     raise FileNotFoundError(f"文章不存在：{name}")
 
 
@@ -354,7 +366,7 @@ def extract_known_meta(raw_meta: dict[str, Any], filename: str) -> tuple[dict[st
 
 def list_posts() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for folder, in_drafts in ((posts_dir(), False), (drafts_dir(), True)):
+    for folder, location in ((posts_dir(), "published"), (drafts_dir(), "draft"), (HIDDEN_DIR, "hidden")):
         if not folder.exists():
             continue
         for path in folder.glob("*.md"):
@@ -363,7 +375,8 @@ def list_posts() -> list[dict[str, Any]]:
             text = path.read_text(encoding="utf-8-sig", errors="replace")
             raw_meta, body, has_fm = split_front_matter(text)
             meta, _ = extract_known_meta(raw_meta, path.name)
-            is_draft = True if in_drafts else bool(meta["draft"])
+            is_draft = location == "draft"
+            is_hidden = location == "hidden"
             stat = path.stat()
             items.append(
                 {
@@ -374,7 +387,9 @@ def list_posts() -> list[dict[str, Any]]:
                     "tags": meta["tags"],
                     "categories": meta["categories"],
                     "draft": is_draft,
-                    "in_drafts": in_drafts,
+                    "hidden": is_hidden,
+                    "location": location,
+                    "in_drafts": is_draft,
                     "cover": meta["cover"],
                     "has_front_matter": has_fm,
                     "size": stat.st_size,
@@ -387,11 +402,11 @@ def list_posts() -> list[dict[str, Any]]:
 
 
 def read_post(raw_name: str) -> dict[str, Any]:
-    name, path, in_drafts = _locate_post_path(raw_name)
+    name, path, location = _locate_post_path(raw_name)
     raw_text = path.read_text(encoding="utf-8-sig", errors="replace")
     raw_meta, body, has_fm = split_front_matter(raw_text)
     meta, extra = extract_known_meta(raw_meta, name)
-    if in_drafts:
+    if location == "draft":
         meta["draft"] = True
     return {
         "filename": name,
@@ -400,7 +415,9 @@ def read_post(raw_name: str) -> dict[str, Any]:
         "body": body,
         "raw": raw_text,
         "has_front_matter": has_fm,
-        "in_drafts": in_drafts,
+        "in_drafts": location == "draft",
+        "hidden": location == "hidden",
+        "location": location,
     }
 
 
@@ -418,49 +435,76 @@ def save_post(payload: dict[str, Any]) -> dict[str, Any]:
     meta_in = dict(meta_in)
     meta_in["date"] = date_str
     is_draft = bool(meta_in.get("draft", False))
+    is_new = bool(payload.get("is_new", False))
 
     if not raw_filename:
         date_prefix = date_str[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", date_str) else dt.datetime.now(SHANGHAI_TZ).strftime("%Y-%m-%d")
         slug = re.sub(r'[\\/:*?"<>|\s]+', "-", title).strip("-.")
         raw_filename = f"{date_prefix}-{slug or 'post'}.md"
     filename = safe_post_filename(raw_filename)
-    dest_dir = drafts_dir() if is_draft else posts_dir()
-    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    # Preserve hidden state if saving an existing hidden post without explicitly restoring it
+    keep_hidden = bool(payload.get("hidden", False))
+    if not is_new and "hidden" not in payload:
+        for probe in (old_filename, filename):
+            if not probe:
+                continue
+            try:
+                _n, _p, loc = _locate_post_path(probe)
+                if loc == "hidden":
+                    keep_hidden = True
+                    break
+            except FileNotFoundError:
+                pass
+
+    if keep_hidden:
+        _ensure_private_dir(HIDDEN_DIR)
+        dest_dir = HIDDEN_DIR
+    elif is_draft:
+        dest_dir = drafts_dir()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        dest_dir = posts_dir()
+        dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / filename
 
-    is_new = bool(payload.get("is_new", False))
-    other_existing = (posts_dir() if is_draft else drafts_dir()) / filename
-    if is_new and (target.exists() or other_existing.exists()) and not payload.get("overwrite", False):
-        raise FileExistsError(f"已存在同名文件：{filename}")
+    all_folders = (posts_dir(), drafts_dir(), HIDDEN_DIR)
+    if is_new and not payload.get("overwrite", False):
+        if any((f / filename).exists() for f in all_folders):
+            raise FileExistsError(f"已存在同名文件：{filename}")
 
     body = str(payload.get("body") or "")
     content = serialize_post(meta_in, body, extra=extra_in)
     tmp = target.with_suffix(".md.tmp")
     tmp.write_text(content, encoding="utf-8")
+    if keep_hidden:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
     os.replace(tmp, target)
 
-    # Remove stale counterpart if draft status changed on the same filename
-    if not is_new and other_existing.exists() and other_existing.resolve() != target.resolve():
-        other_existing.unlink(missing_ok=True)
+    # Remove stale counterparts if state changed on the same filename
+    if not is_new:
+        for folder in all_folders:
+            other = folder / filename
+            if other.exists() and other.resolve() != target.resolve():
+                other.unlink(missing_ok=True)
 
     if old_filename:
         old_safe = safe_post_filename(old_filename)
         if old_safe != filename:
-            for folder in (posts_dir(), drafts_dir()):
+            for folder in all_folders:
                 old_path = folder / old_safe
                 if old_path.exists():
-                    TRASH_DIR.mkdir(parents=True, exist_ok=True)
-                    try:
-                        os.chmod(TRASH_DIR, 0o700)
-                    except OSError:
-                        pass
+                    _ensure_private_dir(TRASH_DIR)
                     shutil.move(str(old_path), str(TRASH_DIR / f"{dt.datetime.now(SHANGHAI_TZ).strftime('%Y%m%d-%H%M%S')}-rename-{old_safe}"))
 
     return read_post(filename)
 
 
 def set_post_draft(raw_name: str, draft: bool) -> dict[str, Any]:
-    name, src_path, in_drafts = _locate_post_path(raw_name)
+    name, src_path, _location = _locate_post_path(raw_name)
     raw_text = src_path.read_text(encoding="utf-8-sig", errors="replace")
     raw_meta, body, _has_fm = split_front_matter(raw_text)
     meta, extra = extract_known_meta(raw_meta, name)
@@ -477,13 +521,45 @@ def set_post_draft(raw_name: str, draft: bool) -> dict[str, Any]:
     return read_post(name)
 
 
+def set_post_hidden(raw_name: str, hidden: bool) -> dict[str, Any]:
+    name, src_path, _location = _locate_post_path(raw_name)
+    if hidden:
+        _ensure_private_dir(HIDDEN_DIR)
+        dest_path = (HIDDEN_DIR / name).resolve()
+        if dest_path.parent != HIDDEN_DIR.resolve():
+            raise ValueError("非法路径。")
+        data = src_path.read_bytes()
+        tmp = dest_path.with_suffix(".md.tmp")
+        tmp.write_bytes(data)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, dest_path)
+        if src_path.resolve() != dest_path.resolve() and src_path.exists():
+            src_path.unlink(missing_ok=True)
+    else:
+        raw_text = src_path.read_text(encoding="utf-8-sig", errors="replace")
+        raw_meta, body, _has_fm = split_front_matter(raw_text)
+        meta, extra = extract_known_meta(raw_meta, name)
+        meta["draft"] = False
+        posts_dir().mkdir(parents=True, exist_ok=True)
+        dest_path = posts_dir() / name
+        tmp = dest_path.with_suffix(".md.tmp")
+        tmp.write_text(serialize_post(meta, body, extra=extra), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o644)
+        except OSError:
+            pass
+        os.replace(tmp, dest_path)
+        if src_path.resolve() != dest_path.resolve() and src_path.exists():
+            src_path.unlink(missing_ok=True)
+    return read_post(name)
+
+
 def delete_post(raw_name: str) -> dict[str, Any]:
-    name, path, _in_drafts = _locate_post_path(raw_name)
-    TRASH_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(TRASH_DIR, 0o700)
-    except OSError:
-        pass
+    name, path, _location = _locate_post_path(raw_name)
+    _ensure_private_dir(TRASH_DIR)
     stamp = dt.datetime.now(SHANGHAI_TZ).strftime("%Y%m%d-%H%M%S")
     dest = TRASH_DIR / f"{stamp}-{name}"
     shutil.move(str(path), str(dest))
@@ -584,6 +660,10 @@ def create_backup_archive_bytes(db_path: Path) -> bytes:
                 tf.add(db_snap, arcname="admin.sqlite3")
             if STATE_PATH.exists():
                 tf.add(STATE_PATH, arcname="studio-state.json")
+            if HIDDEN_DIR.exists():
+                for hp in HIDDEN_DIR.glob("*.md"):
+                    if hp.is_file():
+                        tf.add(hp, arcname=f"hidden/{hp.name}")
             for rel in ("_config.yml", "_config.kratos-rebirth.yml", "tools/hk_deploy/hk_deploy.config.json", "tools/hk_deploy/_config.hk.yml", "source/robots.txt"):
                 fp = SOURCE_REPO / rel
                 if fp.exists():
@@ -797,6 +877,7 @@ def git_status_info() -> dict[str, Any]:
         "head_date": head_parts[2] if len(head_parts) > 2 else "",
         "post_count": len(list(posts_dir().glob("*.md"))) if posts_dir().exists() else 0,
         "draft_count": len(list(drafts_dir().glob("*.md"))) if drafts_dir().exists() else 0,
+        "hidden_count": len(list(HIDDEN_DIR.glob("*.md"))) if HIDDEN_DIR.exists() else 0,
         "state": load_studio_state(),
         "job": get_job_snapshot(),
     }

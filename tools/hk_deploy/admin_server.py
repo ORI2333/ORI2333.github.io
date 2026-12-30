@@ -260,6 +260,7 @@ class Handler(BaseHTTPRequestHandler):
                 data["blog"] = {
                     "posts": len(list(studio.posts_dir().glob("*.md"))) if studio.posts_dir().exists() else 0,
                     "drafts": len(list(studio.drafts_dir().glob("*.md"))) if studio.drafts_dir().exists() else 0,
+                    "hidden": len(list(studio.HIDDEN_DIR.glob("*.md"))) if studio.HIDDEN_DIR.exists() else 0,
                     "comments": cm_cnt,
                     "total_views": vw_sum,
                     "db_kb": db_kb,
@@ -407,6 +408,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/admin/api/post/draft":
                 payload = json.loads(raw.decode("utf-8"))
                 self.send_json(studio.set_post_draft(str(payload.get("filename") or ""), bool(payload.get("draft", False))))
+                return
+            if path == "/admin/api/post/hide":
+                payload = json.loads(raw.decode("utf-8"))
+                self.send_json(studio.set_post_hidden(str(payload.get("filename") or ""), bool(payload.get("hidden", False))))
                 return
             if path == "/admin/api/upload/md":
                 fields, files = studio.parse_multipart(self.headers.get("Content-Type", ""), raw)
@@ -1567,6 +1572,7 @@ def write_page(csrf_token: str) -> str:
               <div class="sidebar-tabs" role="tablist">
                 <button type="button" class="active" data-filter="all">全部</button>
                 <button type="button" data-filter="published">已发布</button>
+                <button type="button" data-filter="hidden">已下架</button>
                 <button type="button" data-filter="draft">草稿</button>
               </div>
               <div id="post-list" class="post-list"><div class="empty">加载文章列表...</div></div>
@@ -1650,6 +1656,7 @@ def write_page(csrf_token: str) -> str:
                 <div><span id="save-state">准备就绪</span> · <span id="word-count">0 字符</span></div>
                 <div class="studio-actions">
                   <button id="btn-post-history" type="button" class="btn btn-sm" disabled>历史</button>
+                  <button id="btn-hide-post" type="button" class="btn btn-sm" disabled>下架隐藏</button>
                   <button id="btn-delete-post" type="button" class="btn btn-danger btn-sm" disabled>删除文章</button>
                   <button id="btn-save-post" type="button" class="btn btn-primary">保存文章 (Ctrl+S)</button>
                 </div>
