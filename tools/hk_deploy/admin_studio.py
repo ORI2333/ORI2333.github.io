@@ -766,6 +766,206 @@ def csrf_token_for_session(session_token: str) -> str:
     return hashlib.sha256(f"ori-csrf:{session_token}".encode("utf-8")).hexdigest()[:32]
 
 
+_CPU_SAMPLE_LOCK = threading.Lock()
+_CPU_LAST: dict[str, Any] = {"total": 0, "idle": 0, "percent": 0.0, "ts": 0.0}
+_SSL_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _read_cpu_percent() -> float:
+    stat_path = Path("/proc/stat")
+    if not stat_path.exists():
+        return 0.0
+    try:
+        line = stat_path.read_text(encoding="utf-8").splitlines()[0]
+        parts = [int(x) for x in line.split()[1:]]
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        total = sum(parts)
+    except Exception:
+        return 0.0
+    now = time.monotonic()
+    with _CPU_SAMPLE_LOCK:
+        prev_total = int(_CPU_LAST["total"])
+        prev_idle = int(_CPU_LAST["idle"])
+        if prev_total == 0:
+            _CPU_LAST["total"] = total
+            _CPU_LAST["idle"] = idle
+            _CPU_LAST["ts"] = now
+            return 0.0
+        dt_total = total - prev_total
+        dt_idle = idle - prev_idle
+        if dt_total > 0 and (now - float(_CPU_LAST["ts"])) >= 1.0:
+            pct = max(0.0, min(100.0, (dt_total - dt_idle) * 100.0 / dt_total))
+            _CPU_LAST["total"] = total
+            _CPU_LAST["idle"] = idle
+            _CPU_LAST["percent"] = round(pct, 1)
+            _CPU_LAST["ts"] = now
+        return float(_CPU_LAST["percent"])
+
+
+def _read_meminfo() -> dict[str, Any]:
+    path = Path("/proc/meminfo")
+    info: dict[str, int] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split(":")
+            if len(parts) != 2:
+                continue
+            val = parts[1].strip().split()[0]
+            if val.isdigit():
+                info[parts[0].strip()] = int(val)
+    mem_total = info.get("MemTotal", 0)
+    mem_avail = info.get("MemAvailable", info.get("MemFree", 0))
+    mem_used = max(0, mem_total - mem_avail)
+    swap_total = info.get("SwapTotal", 0)
+    swap_free = info.get("SwapFree", 0)
+    swap_used = max(0, swap_total - swap_free)
+    return {
+        "mem": {
+            "total_mb": round(mem_total / 1024, 1),
+            "used_mb": round(mem_used / 1024, 1),
+            "avail_mb": round(mem_avail / 1024, 1),
+            "percent": round(mem_used * 100.0 / mem_total, 1) if mem_total else 0.0,
+        },
+        "swap": {
+            "total_mb": round(swap_total / 1024, 1),
+            "used_mb": round(swap_used / 1024, 1),
+            "percent": round(swap_used * 100.0 / swap_total, 1) if swap_total else 0.0,
+        },
+    }
+
+
+def _read_uptime_human() -> str:
+    path = Path("/proc/uptime")
+    if not path.exists():
+        return "-"
+    try:
+        secs = int(float(path.read_text(encoding="utf-8").split()[0]))
+    except Exception:
+        return "-"
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    parts = []
+    if days:
+        parts.append(f"{days} 天")
+    if hours or days:
+        parts.append(f"{hours} 小时")
+    parts.append(f"{mins} 分钟")
+    return " ".join(parts)
+
+
+def _read_net_dev() -> dict[str, float]:
+    path = Path("/proc/net/dev")
+    rx_bytes = 0
+    tx_bytes = 0
+    if path.exists():
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines()[2:]:
+            if ":" not in line:
+                continue
+            iface, rest = line.split(":", 1)
+            iface = iface.strip()
+            if iface in {"lo"} or iface.startswith(("docker", "br-", "veth")):
+                continue
+            cols = rest.split()
+            if len(cols) >= 9:
+                rx_bytes += int(cols[0])
+                tx_bytes += int(cols[8])
+    return {
+        "rx_gb": round(rx_bytes / (1024 ** 3), 2),
+        "tx_gb": round(tx_bytes / (1024 ** 3), 2),
+    }
+
+
+def _read_ssl_expiry() -> dict[str, Any]:
+    now_mono = time.monotonic()
+    if _SSL_CACHE["data"] is not None and (now_mono - float(_SSL_CACHE["ts"])) < 600:
+        return _SSL_CACHE["data"]
+    cert_path = Path("/etc/letsencrypt/live/blog.orixx.xyz/fullchain.pem")
+    data: dict[str, Any] = {"domain": "blog.orixx.xyz", "expires_at": "-", "days_left": None}
+    if cert_path.exists():
+        proc = run_cmd(["openssl", "x509", "-enddate", "-noout", "-in", str(cert_path)], cwd=Path("/"), check=False)
+        out = proc.stdout.strip()
+        if out.startswith("notAfter="):
+            date_str = out.split("=", 1)[1].strip()
+            data["expires_at"] = date_str
+            try:
+                exp = dt.datetime.strptime(date_str, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=dt.timezone.utc)
+                days = (exp - dt.datetime.now(dt.timezone.utc)).days
+                data["days_left"] = days
+            except ValueError:
+                pass
+    _SSL_CACHE["ts"] = now_mono
+    _SSL_CACHE["data"] = data
+    return data
+
+
+def _read_services() -> list[dict[str, str]]:
+    items = []
+    for svc, label in (
+        ("nginx", "Nginx 网关"),
+        ("ori-blog-admin", "后台与写作服务"),
+        ("certbot.timer", "HTTPS 自动续期"),
+    ):
+        proc = run_cmd(["systemctl", "is-active", svc], cwd=Path("/"), check=False)
+        status = proc.stdout.strip() or "unknown"
+        items.append({"name": svc, "label": label, "status": status})
+    return items
+
+
+def get_server_status() -> dict[str, Any]:
+    import os as _os
+    import socket
+
+    hostname = socket.gethostname()
+    kernel = ""
+    try:
+        kernel = _os.uname().release
+    except Exception:
+        kernel = "-"
+    load_1, load_5, load_15 = 0.0, 0.0, 0.0
+    try:
+        load_1, load_5, load_15 = _os.getloadavg()
+    except Exception:
+        pass
+    cpu_cores = _os.cpu_count() or 1
+    mem_data = _read_meminfo()
+    disk = shutil.disk_usage("/")
+    disk_total_gb = disk.total / (1024 ** 3)
+    disk_used_gb = disk.used / (1024 ** 3)
+    disk_free_gb = disk.free / (1024 ** 3)
+    disk_pct = round(disk.used * 100.0 / disk.total, 1) if disk.total else 0.0
+    node_ver = ""
+    try:
+        node_ver = run_cmd(["node", "-v"], cwd=Path("/"), check=False).stdout.strip()
+    except Exception:
+        pass
+
+    return {
+        "checked_at": now_shanghai_str(),
+        "hostname": hostname,
+        "kernel": kernel,
+        "uptime": _read_uptime_human(),
+        "cpu_cores": cpu_cores,
+        "cpu_percent": _read_cpu_percent(),
+        "load": [round(load_1, 2), round(load_5, 2), round(load_15, 2)],
+        "mem": mem_data["mem"],
+        "swap": mem_data["swap"],
+        "disk": {
+            "total_gb": round(disk_total_gb, 1),
+            "used_gb": round(disk_used_gb, 1),
+            "free_gb": round(disk_free_gb, 1),
+            "percent": disk_pct,
+        },
+        "net": _read_net_dev(),
+        "services": _read_services(),
+        "ssl": _read_ssl_expiry(),
+        "runtime": {
+            "node": node_ver or "-",
+            "python": f"{__import__('sys').version_info.major}.{__import__('sys').version_info.minor}.{__import__('sys').version_info.micro}",
+        },
+    }
+
+
 def _load_yaml_dict(rel: str) -> dict[str, Any]:
     path = SOURCE_REPO / rel
     if not path.exists():

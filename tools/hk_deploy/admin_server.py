@@ -171,6 +171,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_html(comments_page(self.csrf_token()))
             return
+        if path == "/admin/server":
+            if not self.require_login():
+                return
+            self.send_html(server_page(self.csrf_token()))
+            return
         if path.startswith("/admin/api/"):
             if not self.current_user():
                 self.send_json({"error": "未登录或登录已过期"}, status=HTTPStatus.UNAUTHORIZED)
@@ -221,6 +226,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/admin/api/interaction":
                 self.send_json(get_site_options())
+                return
+            if path == "/admin/api/server":
+                data = studio.get_server_status()
+                with connect() as conn:
+                    cm_cnt = int(conn.execute("select count(*) from comments").fetchone()[0])
+                    vw_sum = int(conn.execute("select coalesce(sum(views), 0) from post_views").fetchone()[0])
+                db_kb = round(DB_PATH.stat().st_size / 1024, 1) if DB_PATH.exists() else 0.0
+                data["blog"] = {
+                    "posts": len(list(studio.posts_dir().glob("*.md"))) if studio.posts_dir().exists() else 0,
+                    "comments": cm_cnt,
+                    "total_views": vw_sum,
+                    "db_kb": db_kb,
+                }
+                self.send_json(data)
                 return
             if path == "/admin/api/status":
                 self.send_json(studio.git_status_info())
@@ -1321,6 +1340,7 @@ def svg_icon(name: str) -> str:
         "cloud": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>',
         "download": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
         "chat": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+        "server": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>',
     }
     return icons.get(name, "")
 
@@ -1601,6 +1621,61 @@ def settings_page(csrf_token: str) -> str:
     return layout("云端设置", body, head=head, active="settings")
 
 
+def server_page(csrf_token: str) -> str:
+    head = f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
+    body = """
+        <div id="server-page">
+          <section class="studio-status-bar">
+            <div class="studio-status-info">
+              <span id="srv-host" class="status-pill ok">加载主机信息...</span>
+              <span id="srv-uptime" class="status-pill">运行时间：-</span>
+              <span id="srv-load" class="status-pill">负载：-</span>
+            </div>
+            <div class="studio-actions">
+              <label class="vs-switch"><input id="srv-auto" type="checkbox" checked><span>每 5 秒自动刷新</span></label>
+              <button id="srv-refresh" type="button" class="btn btn-primary btn-sm">立即刷新</button>
+            </div>
+          </section>
+
+          <section class="srv-grid">
+            <div class="vs-card srv-gauge-card">
+              <div class="srv-card-head"><h2>CPU 使用率</h2><strong id="srv-cpu-pct">--%</strong></div>
+              <div class="srv-bar"><i id="srv-cpu-bar"></i></div>
+              <p id="srv-cpu-sub" class="vs-hint">- 核 CPU</p>
+            </div>
+            <div class="vs-card srv-gauge-card">
+              <div class="srv-card-head"><h2>内存 (RAM)</h2><strong id="srv-mem-pct">--%</strong></div>
+              <div class="srv-bar"><i id="srv-mem-bar"></i></div>
+              <p id="srv-mem-sub" class="vs-hint">- / - MB</p>
+            </div>
+            <div class="vs-card srv-gauge-card">
+              <div class="srv-card-head"><h2>Swap 交换空间</h2><strong id="srv-swap-pct">--%</strong></div>
+              <div class="srv-bar"><i id="srv-swap-bar"></i></div>
+              <p id="srv-swap-sub" class="vs-hint">- / - MB</p>
+            </div>
+            <div class="vs-card srv-gauge-card">
+              <div class="srv-card-head"><h2>根分区磁盘</h2><strong id="srv-disk-pct">--%</strong></div>
+              <div class="srv-bar"><i id="srv-disk-bar"></i></div>
+              <p id="srv-disk-sub" class="vs-hint">- / - GB</p>
+            </div>
+          </section>
+
+          <section class="srv-detail-grid">
+            <div class="vs-card">
+              <h2>核心服务状态</h2>
+              <div id="srv-services" class="srv-list"><div class="empty">读取中...</div></div>
+            </div>
+            <div class="vs-card">
+              <h2>证书、网络与博客数据</h2>
+              <div id="srv-info" class="srv-list"><div class="empty">读取中...</div></div>
+            </div>
+          </section>
+          <p id="srv-time" class="muted" style="margin:12px 4px 0;font-size:12px;"></p>
+        </div>
+    """
+    return layout("服务器状态", body, head=head, active="server")
+
+
 def comments_page(csrf_token: str) -> str:
     head = f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
     body = f"""
@@ -1746,6 +1821,7 @@ def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
             <a class="{cls('comments')}" href="/admin/comments" aria-label="评论管理">{svg_icon("chat")}<span class="dock-tip">评论</span></a>
             <a class="{cls('settings')}" href="/admin/settings" aria-label="云端设置">{svg_icon("sliders")}<span class="dock-tip">设置</span></a>
             <a class="{cls('stats')}" href="/admin/" aria-label="访问统计">{svg_icon("chart")}<span class="dock-tip">统计</span></a>
+            <a class="{cls('server')}" href="/admin/server" aria-label="服务器状态">{svg_icon("server")}<span class="dock-tip">服务器</span></a>
             <a class="{cls('password')}" href="/admin/password" aria-label="修改密码">{svg_icon("key")}<span class="dock-tip">密码</span></a>
             <span class="dock-sep" aria-hidden="true"></span>
             <button type="button" class="dock-item dock-side-btn" data-dock-side-toggle aria-label="切换 Dock 左右位置">{svg_icon("swap")}<span class="dock-tip">移到右侧</span></button>

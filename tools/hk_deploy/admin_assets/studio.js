@@ -1307,4 +1307,78 @@
 
     loadComments();
   }
+
+  // ---------- SERVER STATUS PAGE ----------
+  const serverPage = document.getElementById("server-page");
+  if (serverPage) {
+    const autoCb = document.getElementById("srv-auto");
+    const refreshBtn = document.getElementById("srv-refresh");
+    let srvTimer = null;
+
+    function setGauge(prefix, pct, subText) {
+      const pctEl = document.getElementById(prefix + "-pct");
+      const barEl = document.getElementById(prefix + "-bar");
+      const subEl = document.getElementById(prefix + "-sub");
+      const val = Math.max(0, Math.min(100, Number(pct || 0)));
+      if (pctEl) pctEl.textContent = val.toFixed(1) + "%";
+      if (barEl) {
+        barEl.style.width = Math.max(2, val) + "%";
+        barEl.classList.toggle("warn", val >= 85);
+      }
+      if (subEl && subText !== undefined) subEl.textContent = subText;
+    }
+
+    async function loadServer() {
+      try {
+        const d = await apiGet("/admin/api/server");
+        document.getElementById("srv-host").textContent = "主机：" + d.hostname + " (" + d.kernel + ")";
+        document.getElementById("srv-uptime").textContent = "连续运行：" + d.uptime;
+        document.getElementById("srv-load").textContent = "负载：" + (d.load || []).join(" / ");
+        setGauge("srv-cpu", d.cpu_percent, d.cpu_cores + " 核 CPU · 负载 " + (d.load ? d.load[0] : 0));
+        setGauge("srv-mem", d.mem.percent, d.mem.used_mb + " / " + d.mem.total_mb + " MB（可用 " + d.mem.avail_mb + " MB）");
+        setGauge("srv-swap", d.swap.percent, d.swap.used_mb + " / " + d.swap.total_mb + " MB");
+        setGauge("srv-disk", d.disk.percent, d.disk.used_gb + " / " + d.disk.total_gb + " GB（剩余 " + d.disk.free_gb + " GB）");
+
+        const svcEl = document.getElementById("srv-services");
+        svcEl.innerHTML = (d.services || [])
+          .map((sv) => {
+            const ok = sv.status === "active";
+            return (
+              '<div class="srv-row"><span><strong>' + escHtml(sv.label) + "</strong> <span class=\"muted\">(" + escHtml(sv.name) + ")</span></span>" +
+              '<span class="status-pill ' + (ok ? "ok" : "err") + '">' + escHtml(sv.status) + "</span></div>"
+            );
+          })
+          .join("");
+
+        const sslDays = d.ssl && d.ssl.days_left !== null ? "剩余 " + d.ssl.days_left + " 天" : d.ssl ? d.ssl.expires_at : "-";
+        const sslCls = d.ssl && d.ssl.days_left !== null && d.ssl.days_left < 20 ? "warn" : "ok";
+        const b = d.blog || {};
+        const rt = d.runtime || {};
+        document.getElementById("srv-info").innerHTML = [
+          ["HTTPS 证书 (" + ((d.ssl && d.ssl.domain) || "-") + ")", '<span class="status-pill ' + sslCls + '">' + escHtml(sslDays) + "</span>"],
+          ["累计流量 (入 / 出)", escHtml(d.net.rx_gb + " GB / " + d.net.tx_gb + " GB")],
+          ["运行环境", escHtml("Node " + rt.node + " · Python " + rt.python)],
+          ["博客文章 / 评论 / 总阅读", escHtml((b.posts || 0) + " 篇 · " + (b.comments || 0) + " 条 · " + (b.total_views || 0) + " 次")],
+          ["SQLite 数据库体积", escHtml((b.db_kb || 0) + " KB")],
+        ]
+          .map((pair) => '<div class="srv-row"><span class="muted">' + escHtml(pair[0]) + "</span><strong>" + pair[1] + "</strong></div>")
+          .join("");
+
+        document.getElementById("srv-time").textContent = "上次采样时间：" + d.checked_at;
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    function syncTimer() {
+      clearInterval(srvTimer);
+      srvTimer = null;
+      if (autoCb && autoCb.checked) srvTimer = setInterval(loadServer, 5000);
+    }
+
+    if (autoCb) autoCb.addEventListener("change", syncTimer);
+    if (refreshBtn) refreshBtn.addEventListener("click", loadServer);
+    loadServer();
+    syncTimer();
+  }
 })();
