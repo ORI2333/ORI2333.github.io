@@ -20,6 +20,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import admin_studio as studio
+
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -32,6 +34,7 @@ SESSION_COOKIE = "ori_blog_admin_session"
 SESSION_TTL_SECONDS = 60 * 60 * 8
 VISIT_RETENTION_SECONDS = 60 * 60 * 24 * 7
 PBKDF2_ROUNDS = 260_000
+MAX_BODY_BYTES = 20 * 1024 * 1024
 STATIC_EXTENSIONS = {
     ".css",
     ".js",
@@ -114,7 +117,30 @@ class Handler(BaseHTTPRequestHandler):
             article = query.get("path", [""])[0]
             self.send_html(article_page(article))
             return
-        if path in {"/admin/assets/jsvectormap.min.js", "/admin/assets/jsvectormap.css", "/admin/assets/world.js"}:
+        if path == "/admin/write":
+            if not self.require_login():
+                return
+            self.send_html(write_page(self.csrf_token()))
+            return
+        if path == "/admin/settings":
+            if not self.require_login():
+                return
+            self.send_html(settings_page(self.csrf_token()))
+            return
+        if path.startswith("/admin/api/"):
+            if not self.current_user():
+                self.send_json({"error": "未登录或登录已过期"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            self.handle_api_get(path)
+            return
+        if path in {
+            "/admin/assets/jsvectormap.min.js",
+            "/admin/assets/jsvectormap.css",
+            "/admin/assets/world.js",
+            "/admin/assets/studio.css",
+            "/admin/assets/studio.js",
+            "/admin/assets/marked.min.js",
+        }:
             if not self.require_login():
                 return
             asset_name = path.rsplit("/", 1)[-1]
@@ -124,8 +150,46 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
+    def handle_api_get(self, path: str) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        try:
+            if path == "/admin/api/posts":
+                self.send_json({"posts": studio.list_posts()})
+                return
+            if path == "/admin/api/post":
+                name = query.get("name", [""])[0]
+                self.send_json(studio.read_post(name))
+                return
+            if path == "/admin/api/settings":
+                self.send_json({"settings": studio.list_settings()})
+                return
+            if path == "/admin/api/status":
+                self.send_json(studio.git_status_info())
+                return
+            if path == "/admin/api/job":
+                self.send_json(studio.get_job_snapshot())
+                return
+            self.send_json({"error": "接口不存在"}, status=HTTPStatus.NOT_FOUND)
+        except FileNotFoundError as exc:
+            self.send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+        except Exception as exc:
+            self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/admin/api/"):
+            if not self.current_user():
+                self.send_json({"error": "未登录或登录已过期"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            expected = self.csrf_token()
+            provided = self.headers.get("X-CSRF-Token", "")
+            if not expected or not hmac.compare_digest(expected, provided):
+                self.send_json({"error": "CSRF 校验失败，请刷新页面重试"}, status=HTTPStatus.FORBIDDEN)
+                return
+            self.handle_api_post(path)
+            return
         form = self.read_form()
         if path == "/admin/login":
             user = form.get("username", "")
@@ -171,6 +235,78 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
+    def handle_api_post(self, path: str) -> None:
+        try:
+            raw = self.read_body()
+            if path == "/admin/api/post":
+                payload = json.loads(raw.decode("utf-8"))
+                self.send_json(studio.save_post(payload))
+                return
+            if path == "/admin/api/post/delete":
+                payload = json.loads(raw.decode("utf-8"))
+                self.send_json(studio.delete_post(str(payload.get("filename") or "")))
+                return
+            if path == "/admin/api/upload/md":
+                fields, files = studio.parse_multipart(self.headers.get("Content-Type", ""), raw)
+                overwrite = fields.get("overwrite", "false").lower() == "true"
+                uploaded = []
+                errors = []
+                for item in files:
+                    try:
+                        uploaded.append(studio.save_uploaded_md(item["filename"], item["data"], overwrite=overwrite))
+                    except Exception as exc:
+                        errors.append({"name": item["filename"], "error": str(exc)})
+                self.send_json({"uploaded": uploaded, "errors": errors})
+                return
+            if path == "/admin/api/upload/image":
+                _fields, files = studio.parse_multipart(self.headers.get("Content-Type", ""), raw)
+                if not files:
+                    self.send_json({"error": "未收到图片文件"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                item = files[0]
+                self.send_json(studio.save_uploaded_image(item["filename"], item["data"]))
+                return
+            if path == "/admin/api/settings":
+                payload = json.loads(raw.decode("utf-8"))
+                self.send_json(studio.save_setting(str(payload.get("key") or ""), str(payload.get("content") or "")))
+                return
+            if path == "/admin/api/publish":
+                ok, msg = studio.start_background_job("publish", studio.execute_publish_main)
+                if not ok:
+                    self.send_json({"error": msg}, status=HTTPStatus.CONFLICT)
+                    return
+                self.send_json({"started": True, "message": msg})
+                return
+            if path == "/admin/api/sync":
+                payload = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+                commit_msg = str(payload.get("message") or "")
+                ok, msg = studio.start_background_job("sync", lambda: studio.execute_sync_github(commit_msg))
+                if not ok:
+                    self.send_json({"error": msg}, status=HTTPStatus.CONFLICT)
+                    return
+                self.send_json({"started": True, "message": msg})
+                return
+            if path == "/admin/api/git/pull":
+                ok, msg = studio.start_background_job("pull", studio.execute_pull_github)
+                if not ok:
+                    self.send_json({"error": msg}, status=HTTPStatus.CONFLICT)
+                    return
+                self.send_json({"started": True, "message": msg})
+                return
+            self.send_json({"error": "接口不存在"}, status=HTTPStatus.NOT_FOUND)
+        except FileExistsError as exc:
+            self.send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
+        except FileNotFoundError as exc:
+            self.send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+        except (ValueError, json.JSONDecodeError) as exc:
+            self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+        except Exception as exc:
+            self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def csrf_token(self) -> str:
+        token = session_token(self)
+        return studio.csrf_token_for_session(token) if token else ""
+
     def current_user(self) -> str | None:
         token = session_token(self)
         if not token:
@@ -185,9 +321,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         return False
 
-    def read_form(self) -> dict[str, str]:
+    def read_body(self) -> bytes:
         length = int(self.headers.get("Content-Length", "0") or "0")
-        body = self.rfile.read(length).decode("utf-8", errors="replace")
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise ValueError("请求体过大（上限 20 MB）。")
+        return self.rfile.read(length)
+
+    def read_form(self) -> dict[str, str]:
+        body = self.read_body().decode("utf-8", errors="replace")
         parsed = urllib.parse.parse_qs(body)
         return {key: values[0] if values else "" for key, values in parsed.items()}
 
@@ -197,6 +338,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.end_headers()
         self.wfile.write(data)
 
@@ -208,12 +350,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def send_json(self, value: dict) -> None:
+    def send_json(self, value: dict, status: HTTPStatus = HTTPStatus.OK) -> None:
         data = json.dumps(value, ensure_ascii=False).encode("utf-8")
-        self.send_response(HTTPStatus.OK)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.end_headers()
         self.wfile.write(data)
 
@@ -722,6 +865,189 @@ def article_page(article: str) -> str:
     )
 
 
+def studio_status_bar() -> str:
+    return """
+        <section id="studio-status-bar" class="studio-status-bar">
+          <div class="studio-status-info">
+            <span id="pill-dirty" class="status-pill">检查状态...</span>
+            <span id="pill-git" class="status-pill">分支 -</span>
+            <span id="pill-publish" class="status-pill">主站：-</span>
+            <span id="pill-sync" class="status-pill">GitHub：-</span>
+          </div>
+          <div class="studio-actions">
+            <button id="btn-pull-github" type="button" class="btn btn-sm" title="当你在其他地方推送了 GitHub source 分支时拉取到服务器">拉取 GitHub</button>
+            <button id="btn-publish-main" type="button" class="btn btn-primary">1. 发布主站</button>
+            <button id="btn-sync-github" type="button" class="btn btn-sync">2. 同步到 GitHub</button>
+          </div>
+        </section>
+        <section id="job-drawer" class="job-drawer" hidden>
+          <div class="job-drawer-head">
+            <strong id="job-title">任务日志</strong>
+            <button id="btn-close-job" type="button" class="btn btn-sm">收起</button>
+          </div>
+          <pre id="job-log" class="job-log"></pre>
+        </section>
+    """
+
+
+def write_page(csrf_token: str) -> str:
+    head = (
+        f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
+        '<link rel="stylesheet" href="/admin/assets/studio.css">'
+    )
+    body = f"""
+        <div id="write-page">
+          {studio_status_bar()}
+          <div class="studio-shell">
+            <aside id="studio-sidebar" class="studio-sidebar">
+              <div class="sidebar-top-actions">
+                <button id="btn-new-post" type="button" class="btn btn-primary btn-sm">+ 新建文章</button>
+                <button id="btn-upload-md" type="button" class="btn btn-sm">上传 .md</button>
+                <input id="input-upload-md" type="file" accept=".md,.markdown,text/markdown" multiple hidden>
+              </div>
+              <input id="post-search" class="sidebar-search" type="search" placeholder="搜索标题 / 文件名 / 标签...">
+              <div class="sidebar-tabs" role="tablist">
+                <button type="button" class="active" data-filter="all">全部</button>
+                <button type="button" data-filter="published">已发布</button>
+                <button type="button" data-filter="draft">草稿</button>
+              </div>
+              <div id="post-list" class="post-list"><div class="empty">加载文章列表...</div></div>
+              <div class="drop-hint">可直接拖拽 .md 文件到此处上传</div>
+            </aside>
+            <section class="studio-main">
+              <div class="meta-grid">
+                <div class="field col-8">
+                  <label for="f-title">文章标题</label>
+                  <input id="f-title" type="text" placeholder="输入文章标题">
+                </div>
+                <div class="field col-4">
+                  <label for="f-filename">文件名（.md）</label>
+                  <input id="f-filename" type="text" placeholder="留空自动生成 YYYY-MM-DD-标题.md">
+                </div>
+                <div class="field col-4">
+                  <label for="f-date">发布日期</label>
+                  <input id="f-date" type="text" placeholder="YYYY-MM-DD HH:MM:SS">
+                </div>
+                <div class="field col-4">
+                  <label for="f-categories">分类（逗号分隔）</label>
+                  <input id="f-categories" type="text" placeholder="例如：项目, 嵌入式">
+                </div>
+                <div class="field col-4">
+                  <label for="f-tags">标签（逗号分隔）</label>
+                  <input id="f-tags" type="text" placeholder="例如：Linux, Hexo, Nginx">
+                </div>
+                <div class="field col-6">
+                  <label for="f-cover">封面图床 URL（推荐腾讯云 COS 链接）</label>
+                  <div class="cover-row">
+                    <input id="f-cover" type="url" placeholder="https://... 或留空使用默认封面">
+                    <img id="f-cover-thumb" class="cover-thumb" alt="封面预览" hidden>
+                  </div>
+                </div>
+                <div class="field col-4">
+                  <label for="f-updated">更新日期（可选）</label>
+                  <input id="f-updated" type="text" placeholder="留空则按发布日期">
+                </div>
+                <div class="field col-2">
+                  <label>&nbsp;</label>
+                  <label class="draft-toggle"><input id="f-draft" type="checkbox"> 存为草稿</label>
+                </div>
+              </div>
+
+              <div class="editor-toolbar">
+                <div class="toolbar-group">
+                  <button type="button" class="btn btn-sm" data-md="h2" title="二级标题">H2</button>
+                  <button type="button" class="btn btn-sm" data-md="bold" title="粗体"><b>B</b></button>
+                  <button type="button" class="btn btn-sm" data-md="italic" title="斜体"><i>I</i></button>
+                  <button type="button" class="btn btn-sm" data-md="quote" title="引用">引用</button>
+                  <button type="button" class="btn btn-sm" data-md="code" title="行内代码">`c`</button>
+                  <button type="button" class="btn btn-sm" data-md="codeblock" title="代码块">代码块</button>
+                  <button type="button" class="btn btn-sm" data-md="table" title="表格">表格</button>
+                  <button type="button" class="btn btn-sm" data-md="link" title="链接">链接</button>
+                  <button type="button" class="btn btn-sm" data-md="more" title="摘要分隔">摘要</button>
+                  <button type="button" class="btn btn-sm" data-md="math" title="KaTeX 公式">公式</button>
+                  <button type="button" class="btn btn-sm" data-md="mermaid" title="Mermaid 图表">图表</button>
+                  <button id="btn-insert-img-url" type="button" class="btn btn-sm btn-primary">插入图床链接</button>
+                  <button id="btn-upload-img" type="button" class="btn btn-sm" title="可选：直接上传图片到服务器 source/images/posts/">传图</button>
+                  <input id="input-upload-img" type="file" accept="image/*" hidden>
+                </div>
+                <div class="toolbar-group">
+                  <button type="button" class="btn btn-sm btn-primary" data-view-mode="split">分栏</button>
+                  <button type="button" class="btn btn-sm" data-view-mode="edit">编辑</button>
+                  <button type="button" class="btn btn-sm" data-view-mode="preview">预览</button>
+                </div>
+              </div>
+
+              <div id="editor-panes" class="editor-panes mode-split">
+                <div class="editor-pane">
+                  <textarea id="f-body" class="md-textarea" placeholder="在此输入 Markdown 正文...（支持 KaTeX 公式、Mermaid 图表、图床链接）"></textarea>
+                </div>
+                <div id="preview-pane" class="preview-pane" aria-label="Markdown 实时预览"></div>
+              </div>
+
+              <div class="save-bar">
+                <div><span id="save-state">准备就绪</span> · <span id="word-count">0 字符</span></div>
+                <div class="studio-actions">
+                  <button id="btn-delete-post" type="button" class="btn btn-danger btn-sm" disabled>删除文章</button>
+                  <button id="btn-save-post" type="button" class="btn btn-primary">保存文章 (Ctrl+S)</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <div id="img-url-modal" class="modal-backdrop" hidden>
+          <div class="modal-card" role="dialog" aria-modal="true" aria-label="插入图床图片">
+            <h3>插入图床图片链接</h3>
+            <div class="field">
+              <label for="modal-img-url">图片 URL（腾讯云 COS 等）</label>
+              <input id="modal-img-url" type="url" placeholder="https://obsidian-picturebed-...myqcloud.com/...">
+            </div>
+            <div class="field">
+              <label for="modal-img-alt">图片描述（alt，可选）</label>
+              <input id="modal-img-alt" type="text" placeholder="例如：系统架构图">
+            </div>
+            <div class="modal-actions">
+              <button id="modal-img-cancel" type="button" class="btn">取消</button>
+              <button id="modal-img-insert" type="button" class="btn btn-primary">插入</button>
+            </div>
+          </div>
+        </div>
+
+        <script src="/admin/assets/marked.min.js"></script>
+        <script src="/admin/assets/studio.js"></script>
+    """
+    return layout("写作与上传", body, head=head)
+
+
+def settings_page(csrf_token: str) -> str:
+    head = (
+        f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
+        '<link rel="stylesheet" href="/admin/assets/studio.css">'
+    )
+    body = f"""
+        <div id="settings-page">
+          {studio_status_bar()}
+          <section class="settings-panel">
+            <div class="section-heading">
+              <div>
+                <h1>云端博客设置</h1>
+                <p id="settings-desc" class="settings-desc">选择要编辑的配置文件。保存前会自动校验 YAML/JSON 格式并备份原文件。</p>
+              </div>
+              <button id="btn-save-setting" type="button" class="btn btn-primary">保存配置 (Ctrl+S)</button>
+            </div>
+            <div id="settings-tabs" class="settings-tabs"></div>
+            <textarea id="settings-editor" class="settings-textarea" spellcheck="false"></textarea>
+            <div class="save-bar">
+              <span id="settings-save-state">加载配置中...</span>
+              <span>保存后请点击上方「1. 发布主站」使其生效；需要备份/更新 EdgeOne 与 GitHub Pages 时再点「2. 同步到 GitHub」。</span>
+            </div>
+          </section>
+        </div>
+        <script src="/admin/assets/studio.js"></script>
+    """
+    return layout("云端设置", body, head=head)
+
+
 def login_page(message: str = "") -> str:
     alert = f'<p class="alert">{escape(message)}</p>' if message else ""
     return base_page(
@@ -729,7 +1055,7 @@ def login_page(message: str = "") -> str:
         f"""
         <main class="login">
           <form method="post" action="/admin/login">
-            <h1>博客统计后台</h1>
+            <h1>ORI 博客后台</h1>
             {alert}
             <label>账号<input name="username" value="admin" autocomplete="username"></label>
             <label>密码<input name="password" type="password" autocomplete="current-password"></label>
@@ -763,10 +1089,13 @@ def layout(title: str, body: str, head: str = "") -> str:
         title,
         f"""
         <header>
-          <div><strong>ORI 博客统计后台</strong><span>{escape(title)}</span></div>
+          <div><strong>ORI 博客后台</strong><span>{escape(title)}</span></div>
           <nav>
+            <a href="/admin/write">写作</a>
+            <a href="/admin/settings">设置</a>
             <a href="/admin/">统计</a>
-            <a href="/admin/password">修改密码</a>
+            <a href="/admin/password">密码</a>
+            <a href="/blog/" target="_blank" rel="noreferrer">看主站</a>
             <form method="post" action="/admin/logout"><button type="submit">退出</button></form>
           </nav>
         </header>
@@ -782,7 +1111,8 @@ def base_page(title: str, body: str, head: str = "") -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{escape(title)} - ORI 博客统计后台</title>
+  <meta name="robots" content="noindex,nofollow">
+  <title>{escape(title)} - ORI 博客后台</title>
   {head}
   <style>
     * {{ box-sizing: border-box; }}

@@ -242,18 +242,26 @@ def npm_executable() -> str:
 def deploy_admin_service(ssh_base: list[str], remote: str) -> None:
     admin_source = REPO_ROOT / "tools" / "hk_deploy"
     remote_dir = "/opt/ori-blog-admin"
+    py_files = ["admin_server.py", "admin_studio.py"]
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Path(tmp) / "admin_bundle"
         bundle.mkdir()
-        shutil.copy2(admin_source / "admin_server.py", bundle / "admin_server.py")
+        for name in py_files:
+            shutil.copy2(admin_source / name, bundle / name)
         shutil.copytree(admin_source / "admin_assets", bundle / "admin_assets")
         archive = Path(tmp) / "ori-blog-admin.tar.gz"
         with tarfile.open(archive, "w:gz") as handle:
-            handle.add(bundle / "admin_server.py", arcname="admin_server.py")
+            for name in py_files:
+                handle.add(bundle / name, arcname=name)
             handle.add(bundle / "admin_assets", arcname="admin_assets")
         remote_archive = "/tmp/ori-blog-admin.tar.gz"
         run([*ssh_base, remote, f"mkdir -p {shell_quote(remote_dir)}; cat > {shell_quote(remote_archive)}"], stdin_path=archive)
-        run([*ssh_base, remote, f"set -e; rm -rf {shell_quote(remote_dir + '.next')}; mkdir -p {shell_quote(remote_dir + '.next')}; tar -xzf {shell_quote(remote_archive)} -C {shell_quote(remote_dir + '.next')}; cp {shell_quote(remote_dir + '.next/admin_server.py')} {shell_quote(remote_dir + '/admin_server.py')}; rm -rf {shell_quote(remote_dir + '/admin_assets')}; mv {shell_quote(remote_dir + '.next/admin_assets')} {shell_quote(remote_dir + '/admin_assets')}; rm -rf {shell_quote(remote_dir + '.next')}; chmod 644 {shell_quote(remote_dir + '/admin_server.py')} {shell_quote(remote_dir + '/admin_assets')}/*; python3 -m py_compile {shell_quote(remote_dir + '/admin_server.py')}; systemctl restart ori-blog-admin.service; rm -f {shell_quote(remote_archive)}"])
+        copy_py = " && ".join(
+            f"cp {shell_quote(remote_dir + '.next/' + name)} {shell_quote(remote_dir + '/' + name)}"
+            for name in py_files
+        )
+        compile_py = " ".join(shell_quote(remote_dir + "/" + name) for name in py_files)
+        run([*ssh_base, remote, f"set -e; rm -rf {shell_quote(remote_dir + '.next')}; mkdir -p {shell_quote(remote_dir + '.next')}; tar -xzf {shell_quote(remote_archive)} -C {shell_quote(remote_dir + '.next')}; {copy_py}; rm -rf {shell_quote(remote_dir + '/admin_assets')}; mv {shell_quote(remote_dir + '.next/admin_assets')} {shell_quote(remote_dir + '/admin_assets')}; rm -rf {shell_quote(remote_dir + '.next')}; chmod 644 {compile_py} {shell_quote(remote_dir + '/admin_assets')}/*; python3 -m py_compile {compile_py}; systemctl restart ori-blog-admin.service; rm -f {shell_quote(remote_archive)}"])
 
 
 def hexo_executable() -> str:
@@ -542,6 +550,18 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
       border: 2px solid rgba(255, 255, 255, .78);
       box-shadow: 0 10px 28px rgba(0, 0, 0, .26);
       object-fit: cover;
+      display: block;
+      transition: transform .2s ease, box-shadow .2s ease;
+    }}
+    .avatar-link {{
+      flex: 0 0 auto;
+      display: inline-block;
+      border-radius: 50%;
+      line-height: 0;
+    }}
+    .avatar-link:hover img {{
+      transform: scale(1.05);
+      box-shadow: 0 12px 32px rgba(81, 173, 237, .35);
     }}
     .brand span {{
       display: block;
@@ -750,7 +770,7 @@ def gateway_html(edge_url: str, hk_url: str, github_url: str, hk_blog_path: str,
     <section class="shell" aria-labelledby="page-title">
       <div class="topbar">
         <div class="brand">
-          <img src="{html.escape(avatar_path, quote=True)}" alt="ORI2333">
+          <a class="avatar-link" href="/admin/" title="进入博客后台" aria-label="进入博客后台"><img src="{html.escape(avatar_path, quote=True)}" alt="ORI2333"></a>
           <div>
             <span class="article-kicker" data-i18n="articleKicker">分享文章</span>
             <h1 id="page-title">ORI2333's Blog</h1>

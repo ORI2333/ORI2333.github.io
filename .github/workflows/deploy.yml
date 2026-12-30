@@ -58,15 +58,26 @@ jobs:
             git push origin main
           fi
 
+      - name: Check Hong Kong deploy skip flag
+        id: hk_flag
+        run: |
+          MSG="$(git log -1 --pretty=%B)"
+          if [[ "$MSG" == *"[skip-hk]"* ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Skipping Hong Kong deploy because commit contains [skip-hk]."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install HK SSH key
-        if: ${{ env.HK_DEPLOY_ENABLED == 'true' }}
+        if: ${{ env.HK_DEPLOY_ENABLED == 'true' && steps.hk_flag.outputs.skip != 'true' }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "${{ secrets.HK_SSH_KEY }}" > ~/.ssh/hk_deploy_key
           chmod 600 ~/.ssh/hk_deploy_key
 
       - name: Deploy to Hong Kong static host
-        if: ${{ env.HK_DEPLOY_ENABLED == 'true' }}
+        if: ${{ env.HK_DEPLOY_ENABLED == 'true' && steps.hk_flag.outputs.skip != 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}

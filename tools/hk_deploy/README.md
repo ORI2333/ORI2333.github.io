@@ -41,7 +41,11 @@ GitHub Actions 使用 `hk-deploy` 分支作为临时静态包：服务器通过 
 - `https://blog.orixx.xyz/` 是站点选择页，支持黑白主题切换、中英文切换和自动推荐访问线路。
 - `https://blog.orixx.xyz/s/<短ID>` 是文章分享短链入口，会读取 `share-map.json` 并让读者选择香港、EdgeOne 或 GitHub Pages 线路打开同一篇文章。
 - 文章页面 canonical 使用短路径；香港正文因站点挂载在 `/blog/` 下，实际为 `/blog/s/<短ID>/`。不生成旧日期/中文路径，也不保留旧路径跳转。
-- `https://blog.orixx.xyz/admin/` 是私有访问统计后台，需要账号密码登录。
+- `https://blog.orixx.xyz/admin/` 是私有后台，需要账号密码登录；点击网关页或博客侧边栏的头像即可进入。
+  - `/admin/`：最近 7 天访问统计
+  - `/admin/write`：云端写作与上传（在线 Markdown + KaTeX/Mermaid 实时预览、图床链接插入、上传 `.md` / 可选传图、独立按钮「1. 发布主站」与「2. 同步到 GitHub」）
+  - `/admin/settings`：云端配置编辑（保存前自动校验 YAML/JSON 并备份）
+  - 服务端源码仓位于 `/srv/ori-blog-source`（`source` 分支），「同步到 GitHub」提交会自动带 `[skip-hk]`，让 Actions 只更新 GitHub Pages / EdgeOne 而不重复覆盖香港主站。
 - 旧的 `/hk/` 路径会重定向到 `/blog/`。
 - 选择页的三个入口在 `tools/hk_deploy/hk_deploy.config.json` 中维护：`edgeOneUrl`、`hkBlogPath`、`githubPagesUrl`。
 - HTTPS 使用 Let's Encrypt。证书有效期 90 天，服务器上需要保持 `certbot.timer` 或等效 cron 续签任务启用。
@@ -67,8 +71,8 @@ GitHub Actions 使用 `hk-deploy` 分支作为临时静态包：服务器通过 
 
 迁移或重建服务器时，需要：
 
-1. 上传 `admin_server.py` 到 `/opt/ori-blog-admin/admin_server.py`。
-2. 同时上传 `admin_assets/`（包含 jsVectorMap 的 JS、CSS、world.js 与许可证）到 `/opt/ori-blog-admin/admin_assets/`。
+1. 上传 `admin_server.py` 与 `admin_studio.py` 到 `/opt/ori-blog-admin/`。
+2. 同时上传 `admin_assets/`（包含 jsVectorMap、marked 与 studio 前端资源）到 `/opt/ori-blog-admin/admin_assets/`。
 3. 创建 `/var/lib/ori-blog-admin` 和 `/var/log/ori-blog-admin`。
 4. 创建 `ori-blog-admin.service`，执行 `/usr/bin/python3 /opt/ori-blog-admin/admin_server.py`。
 5. 在 Nginx http 配置中提前定义日志格式 `ori_blog_main`。

@@ -607,4 +607,33 @@ additional_injections:
       window.addEventListener('pjax:complete', function(){ setTimeout(setup, 80); });
     })();
     </script>
+    <script>
+    (function(){
+      var ADMIN_URL = location.hostname === 'blog.orixx.xyz' ? '/admin/' : 'https://blog.orixx.xyz/admin/';
+      function bindAvatarEntry(){
+        var targets = document.querySelectorAll('.widget-kratos-about .photo-wrapper-tip');
+        targets.forEach(function(el){
+          if (el.dataset.oriAdminBound === '1') return;
+          el.dataset.oriAdminBound = '1';
+          el.style.cursor = 'pointer';
+          el.setAttribute('role', 'link');
+          el.setAttribute('tabindex', '0');
+          el.setAttribute('title', '进入博客后台');
+          el.setAttribute('aria-label', '进入博客后台');
+          el.addEventListener('click', function(e){
+            e.preventDefault();
+            location.href = ADMIN_URL;
+          });
+          el.addEventListener('keydown', function(e){
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              location.href = ADMIN_URL;
+            }
+          });
+        });
+      }
+      document.addEventListener('DOMContentLoaded', bindAvatarEntry);
+      window.addEventListener('pjax:complete', function(){ setTimeout(bindAvatarEntry, 60); });
+    })();
+    </script>
   tools: ""

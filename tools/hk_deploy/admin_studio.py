@@ -1,0 +1,766 @@
+from __future__ import annotations
+
+import datetime as dt
+import email.parser
+import email.policy
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+try:
+    import yaml  # type: ignore
+except ImportError:  # pragma: no cover
+    yaml = None
+
+
+SOURCE_REPO = Path(os.environ.get("ORI_BLOG_SOURCE_DIR", "/srv/ori-blog-source"))
+WEB_ROOT = Path(os.environ.get("ORI_BLOG_WEB_ROOT", "/var/www/ori2333-blog"))
+TRASH_DIR = Path(os.environ.get("ORI_BLOG_TRASH_DIR", "/var/lib/ori-blog-admin/trash"))
+BACKUP_DIR = Path(os.environ.get("ORI_BLOG_BACKUP_DIR", "/var/lib/ori-blog-admin/config-backups"))
+STATE_PATH = Path(os.environ.get("ORI_BLOG_STATE_PATH", "/var/lib/ori-blog-admin/studio-state.json"))
+
+SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
+MAX_MD_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif"}
+
+SETTINGS_ALLOWLIST: dict[str, dict[str, str]] = {
+    "_config.yml": {
+        "label": "Hexo 主配置 (_config.yml)",
+        "kind": "yaml",
+        "desc": "站点标题、作者、语言、URL、日期与分页等核心配置。",
+    },
+    "_config.kratos-rebirth.yml": {
+        "label": "主题配置 (_config.kratos-rebirth.yml)",
+        "kind": "yaml",
+        "desc": "头像、横幅、导航栏、侧边栏、页脚链接、评论开关等主题配置。",
+    },
+    "tools/hk_deploy/hk_deploy.config.json": {
+        "label": "香港网关配置 (hk_deploy.config.json)",
+        "kind": "json",
+        "desc": "入口页三条线路（香港 / EdgeOne / GitHub Pages）与域名配置。",
+    },
+    "tools/hk_deploy/_config.hk.yml": {
+        "label": "香港路径覆盖 (_config.hk.yml)",
+        "kind": "yaml",
+        "desc": "香港主站挂载路径 /blog/ 与 canonical 地址。",
+    },
+    "source/robots.txt": {
+        "label": "爬虫规则 (source/robots.txt)",
+        "kind": "text",
+        "desc": "根目录与 /blog/ 下的 robots.txt 内容。",
+    },
+}
+
+_JOB_LOCK = threading.Lock()
+_JOB_STATE: dict[str, Any] = {
+    "running": False,
+    "kind": "",
+    "started_at": "",
+    "finished_at": "",
+    "ok": None,
+    "summary": "",
+    "logs": [],
+}
+
+
+def posts_dir() -> Path:
+    return SOURCE_REPO / "source" / "_posts"
+
+
+def images_dir() -> Path:
+    return SOURCE_REPO / "source" / "images" / "posts"
+
+
+def repo_ready() -> bool:
+    return (SOURCE_REPO / ".git").exists() and posts_dir().exists()
+
+
+def now_shanghai_str() -> str:
+    return dt.datetime.now(SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def now_iso_str() -> str:
+    return dt.datetime.now(SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M:%S +08:00")
+
+
+def load_studio_state() -> dict[str, Any]:
+    if not STATE_PATH.exists():
+        return {}
+    try:
+        data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_studio_state(**updates: Any) -> None:
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    state = load_studio_state()
+    state.update(updates)
+    tmp = STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, STATE_PATH)
+
+
+def append_job_log(line: str) -> None:
+    text = line.rstrip("\r\n")
+    if not text:
+        return
+    with _JOB_LOCK:
+        logs = _JOB_STATE["logs"]
+        logs.append(text)
+        if len(logs) > 400:
+            del logs[: len(logs) - 400]
+
+
+def get_job_snapshot() -> dict[str, Any]:
+    with _JOB_LOCK:
+        return {
+            "running": _JOB_STATE["running"],
+            "kind": _JOB_STATE["kind"],
+            "started_at": _JOB_STATE["started_at"],
+            "finished_at": _JOB_STATE["finished_at"],
+            "ok": _JOB_STATE["ok"],
+            "summary": _JOB_STATE["summary"],
+            "logs": list(_JOB_STATE["logs"]),
+        }
+
+
+def start_background_job(kind: str, fn) -> tuple[bool, str]:
+    with _JOB_LOCK:
+        if _JOB_STATE["running"]:
+            return False, f"已有任务正在执行：{_JOB_STATE['kind']}，请等待完成。"
+        _JOB_STATE["running"] = True
+        _JOB_STATE["kind"] = kind
+        _JOB_STATE["started_at"] = now_shanghai_str()
+        _JOB_STATE["finished_at"] = ""
+        _JOB_STATE["ok"] = None
+        _JOB_STATE["summary"] = "正在执行..."
+        _JOB_STATE["logs"] = [f"[{now_shanghai_str()}] 开始任务：{kind}"]
+
+    def runner() -> None:
+        ok = False
+        summary = ""
+        try:
+            summary = fn()
+            ok = True
+        except Exception as exc:
+            summary = f"失败：{exc}"
+            append_job_log(summary)
+        finally:
+            with _JOB_LOCK:
+                _JOB_STATE["running"] = False
+                _JOB_STATE["finished_at"] = now_shanghai_str()
+                _JOB_STATE["ok"] = ok
+                _JOB_STATE["summary"] = summary
+                _JOB_STATE["logs"].append(f"[{now_shanghai_str()}] {'完成' if ok else '中止'}：{summary}")
+
+    thread = threading.Thread(target=runner, name=f"ori-job-{kind}", daemon=True)
+    thread.start()
+    return True, "任务已启动"
+
+
+def safe_post_filename(raw_name: str) -> str:
+    name = Path(str(raw_name or "").replace("\\", "/")).name.strip()
+    if not name:
+        raise ValueError("文件名不能为空。")
+    if not name.lower().endswith(".md"):
+        name += ".md"
+    if any(ch in name for ch in ("\x00", "/", "\\")) or name in {".", "..", ".md"}:
+        raise ValueError("非法文件名。")
+    # Remove Windows/Unix unsafe characters while preserving Chinese, +, -, _, spaces, parentheses
+    name = re.sub(r'[:*?"<>|]+', "-", name)
+    name = name.strip(" .")
+    if not name.lower().endswith(".md"):
+        name += ".md"
+    target = (posts_dir() / name).resolve()
+    root = posts_dir().resolve()
+    if target.parent != root:
+        raise ValueError("非法路径。")
+    return name
+
+
+def sanitize_image_filename(raw_name: str) -> str:
+    base = Path(str(raw_name or "").replace("\\", "/")).name.strip()
+    suffix = Path(base).suffix.lower()
+    if suffix not in ALLOWED_IMAGE_EXTS:
+        raise ValueError(f"不支持的图片格式：{suffix or '(无后缀)'}")
+    stem = Path(base).stem
+    stem = re.sub(r"[^\w\-\u4e00-\u9fff]+", "-", stem).strip("-_") or "image"
+    stamp = dt.datetime.now(SHANGHAI_TZ).strftime("%Y%m%d-%H%M%S")
+    return f"{stamp}-{stem[:48]}{suffix}"
+
+
+def split_front_matter(text: str) -> tuple[dict[str, Any], str, bool]:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    if normalized.startswith("\ufeff"):
+        normalized = normalized[1:]
+    match = re.match(r"^---\n([\s\S]*?)\n---(?:\n([\s\S]*))?$", normalized)
+    if not match:
+        return {}, normalized, False
+    fm_raw = match.group(1)
+    body = match.group(2) if match.group(2) is not None else ""
+    meta: dict[str, Any] = {}
+    if yaml is not None:
+        loaded = yaml.safe_load(fm_raw)
+        if isinstance(loaded, dict):
+            meta = loaded
+    else:
+        for line in fm_raw.splitlines():
+            if ":" in line and not line.startswith(" "):
+                k, v = line.split(":", 1)
+                meta[k.strip()] = v.strip().strip('"').strip("'")
+    return meta, body, True
+
+
+def normalize_list_field(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [item.strip() for item in re.split(r"[,，\n]+", value) if item.strip()]
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return [str(value).strip()] if str(value).strip() else []
+
+
+def format_date_field(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(SHANGHAI_TZ)
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, dt.date):
+        return value.strftime("%Y-%m-%d 00:00:00")
+    return str(value).strip()
+
+
+def serialize_post(meta: dict[str, Any], body: str, extra: dict[str, Any] | None = None) -> str:
+    fm: dict[str, Any] = {}
+    if extra:
+        fm.update(extra)
+    fm["title"] = str(meta.get("title") or "").strip() or "未命名文章"
+    fm["date"] = format_date_field(meta.get("date")) or now_shanghai_str()
+    updated = format_date_field(meta.get("updated"))
+    if updated:
+        fm["updated"] = updated
+    else:
+        fm.pop("updated", None)
+    tags = normalize_list_field(meta.get("tags"))
+    categories = normalize_list_field(meta.get("categories"))
+    fm["tags"] = tags
+    fm["categories"] = categories
+    fm["draft"] = bool(meta.get("draft", False))
+    cover = str(meta.get("cover") or "").strip()
+    if cover:
+        fm["cover"] = cover
+    else:
+        fm.pop("cover", None)
+
+    ordered: dict[str, Any] = {}
+    for key in ("title", "date", "updated", "tags", "categories", "draft", "cover"):
+        if key in fm:
+            ordered[key] = fm[key]
+    for key, val in fm.items():
+        if key not in ordered:
+            ordered[key] = val
+
+    if yaml is not None:
+        fm_text = yaml.safe_dump(
+            ordered,
+            allow_unicode=True,
+            sort_keys=False,
+            default_flow_style=False,
+            width=4096,
+        ).strip()
+    else:
+        lines = []
+        for k, v in ordered.items():
+            if isinstance(v, list):
+                lines.append(f"{k}:")
+                for item in v:
+                    lines.append(f"  - {item}")
+            elif isinstance(v, bool):
+                lines.append(f"{k}: {'true' if v else 'false'}")
+            else:
+                lines.append(f"{k}: {json.dumps(str(v), ensure_ascii=False)}")
+        fm_text = "\n".join(lines)
+
+    body_clean = str(body or "").replace("\r\n", "\n").replace("\r", "\n")
+    if body_clean and not body_clean.endswith("\n"):
+        body_clean += "\n"
+    return f"---\n{fm_text}\n---\n{body_clean}"
+
+
+def extract_known_meta(raw_meta: dict[str, Any], filename: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    known_keys = {"title", "date", "updated", "tags", "categories", "draft", "cover"}
+    extra = {k: v for k, v in raw_meta.items() if k not in known_keys}
+    # Convert non-JSON-serializable date/datetime values inside extra
+    for k, v in list(extra.items()):
+        if isinstance(v, (dt.datetime, dt.date)):
+            extra[k] = format_date_field(v)
+    stem = Path(filename).stem
+    fallback_title = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", stem).strip() or stem
+    meta = {
+        "title": str(raw_meta.get("title") or fallback_title).strip(),
+        "date": format_date_field(raw_meta.get("date")),
+        "updated": format_date_field(raw_meta.get("updated")),
+        "tags": normalize_list_field(raw_meta.get("tags")),
+        "categories": normalize_list_field(raw_meta.get("categories")),
+        "draft": bool(raw_meta.get("draft", False)),
+        "cover": str(raw_meta.get("cover") or "").strip(),
+    }
+    return meta, extra
+
+
+def list_posts() -> list[dict[str, Any]]:
+    if not posts_dir().exists():
+        return []
+    items: list[dict[str, Any]] = []
+    for path in posts_dir().glob("*.md"):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        raw_meta, body, has_fm = split_front_matter(text)
+        meta, _ = extract_known_meta(raw_meta, path.name)
+        stat = path.stat()
+        items.append(
+            {
+                "filename": path.name,
+                "title": meta["title"],
+                "date": meta["date"],
+                "updated": meta["updated"],
+                "tags": meta["tags"],
+                "categories": meta["categories"],
+                "draft": meta["draft"],
+                "cover": meta["cover"],
+                "has_front_matter": has_fm,
+                "size": stat.st_size,
+                "words": len(body.strip()),
+                "mtime": int(stat.st_mtime),
+            }
+        )
+    items.sort(key=lambda item: (item["date"] or "", item["mtime"]), reverse=True)
+    return items
+
+
+def read_post(raw_name: str) -> dict[str, Any]:
+    name = safe_post_filename(raw_name)
+    path = posts_dir() / name
+    if not path.exists() or not path.is_file():
+        raise FileNotFoundError(f"文章不存在：{name}")
+    raw_text = path.read_text(encoding="utf-8-sig", errors="replace")
+    raw_meta, body, has_fm = split_front_matter(raw_text)
+    meta, extra = extract_known_meta(raw_meta, name)
+    return {
+        "filename": name,
+        "meta": meta,
+        "extra": extra,
+        "body": body,
+        "raw": raw_text,
+        "has_front_matter": has_fm,
+    }
+
+
+def save_post(payload: dict[str, Any]) -> dict[str, Any]:
+    posts_dir().mkdir(parents=True, exist_ok=True)
+    raw_filename = str(payload.get("filename") or "").strip()
+    old_filename = str(payload.get("old_filename") or "").strip()
+    meta_in = payload.get("meta") or {}
+    if not isinstance(meta_in, dict):
+        raise ValueError("meta 格式不正确。")
+    extra_in = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
+    title = str(meta_in.get("title") or "").strip()
+    if not title:
+        raise ValueError("文章标题不能为空。")
+    date_str = format_date_field(meta_in.get("date")) or now_shanghai_str()
+    meta_in = dict(meta_in)
+    meta_in["date"] = date_str
+
+    if not raw_filename:
+        date_prefix = date_str[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", date_str) else dt.datetime.now(SHANGHAI_TZ).strftime("%Y-%m-%d")
+        slug = re.sub(r'[\\/:*?"<>|\s]+', "-", title).strip("-.")
+        raw_filename = f"{date_prefix}-{slug or 'post'}.md"
+    filename = safe_post_filename(raw_filename)
+    target = posts_dir() / filename
+
+    is_new = bool(payload.get("is_new", False))
+    if is_new and target.exists() and not payload.get("overwrite", False):
+        raise FileExistsError(f"已存在同名文件：{filename}")
+
+    body = str(payload.get("body") or "")
+    content = serialize_post(meta_in, body, extra=extra_in)
+    tmp = target.with_suffix(".md.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, target)
+
+    if old_filename:
+        old_safe = safe_post_filename(old_filename)
+        if old_safe != filename:
+            old_path = posts_dir() / old_safe
+            if old_path.exists():
+                TRASH_DIR.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(old_path), str(TRASH_DIR / f"{dt.datetime.now(SHANGHAI_TZ).strftime('%Y%m%d-%H%M%S')}-rename-{old_safe}"))
+
+    return read_post(filename)
+
+
+def delete_post(raw_name: str) -> dict[str, Any]:
+    name = safe_post_filename(raw_name)
+    path = posts_dir() / name
+    if not path.exists() or not path.is_file():
+        raise FileNotFoundError(f"文章不存在：{name}")
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now(SHANGHAI_TZ).strftime("%Y%m%d-%H%M%S")
+    dest = TRASH_DIR / f"{stamp}-{name}"
+    shutil.move(str(path), str(dest))
+    return {"deleted": name, "trash": str(dest)}
+
+
+def save_uploaded_md(filename: str, content_bytes: bytes, overwrite: bool = False) -> dict[str, Any]:
+    if len(content_bytes) > MAX_MD_BYTES:
+        raise ValueError("Markdown 文件超过 5 MB 限制。")
+    name = safe_post_filename(filename)
+    posts_dir().mkdir(parents=True, exist_ok=True)
+    target = posts_dir() / name
+    if target.exists() and not overwrite:
+        raise FileExistsError(f"已存在同名文件：{name}")
+    text = content_bytes.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    raw_meta, body, has_fm = split_front_matter(text)
+    if has_fm and raw_meta.get("title") and raw_meta.get("date"):
+        # Preserve original front matter while normalizing line endings
+        if not text.endswith("\n"):
+            text += "\n"
+        out = text
+    else:
+        meta, extra = extract_known_meta(raw_meta, name)
+        if not meta["date"]:
+            # Infer date from filename prefix if present
+            m = re.match(r"^(\d{4}-\d{2}-\d{2})", name)
+            meta["date"] = f"{m.group(1)} 00:00:00" if m else now_shanghai_str()
+        out = serialize_post(meta, body, extra=extra)
+    tmp = target.with_suffix(".md.tmp")
+    tmp.write_text(out, encoding="utf-8")
+    os.replace(tmp, target)
+    return read_post(name)
+
+
+def save_uploaded_image(filename: str, content_bytes: bytes) -> dict[str, Any]:
+    if len(content_bytes) > MAX_IMAGE_BYTES:
+        raise ValueError("图片超过 10 MB 限制。")
+    safe_name = sanitize_image_filename(filename)
+    images_dir().mkdir(parents=True, exist_ok=True)
+    target = (images_dir() / safe_name).resolve()
+    if target.parent != images_dir().resolve():
+        raise ValueError("非法图片路径。")
+    target.write_bytes(content_bytes)
+    url = f"/images/posts/{safe_name}"
+    return {
+        "filename": safe_name,
+        "url": url,
+        "markdown": f"![{Path(filename).stem}]({url})",
+        "size": len(content_bytes),
+    }
+
+
+def list_settings() -> list[dict[str, Any]]:
+    result = []
+    for rel, info in SETTINGS_ALLOWLIST.items():
+        path = SOURCE_REPO / rel
+        content = path.read_text(encoding="utf-8-sig", errors="replace") if path.exists() else ""
+        result.append(
+            {
+                "key": rel,
+                "label": info["label"],
+                "kind": info["kind"],
+                "desc": info["desc"],
+                "exists": path.exists(),
+                "content": content,
+            }
+        )
+    return result
+
+
+def save_setting(key: str, content: str) -> dict[str, Any]:
+    if key not in SETTINGS_ALLOWLIST:
+        raise ValueError(f"不允许修改的文件：{key}")
+    kind = SETTINGS_ALLOWLIST[key]["kind"]
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    if normalized and not normalized.endswith("\n"):
+        normalized += "\n"
+    if kind == "json":
+        parsed = json.loads(normalized)
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON 顶层必须是对象。")
+    elif kind == "yaml":
+        if yaml is None:
+            raise RuntimeError("服务器缺少 PyYAML，无法校验 YAML。")
+        parsed = yaml.safe_load(normalized)
+        if parsed is not None and not isinstance(parsed, dict):
+            raise ValueError("YAML 顶层必须是映射对象。")
+    target = SOURCE_REPO / key
+    if target.exists():
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now(SHANGHAI_TZ).strftime("%Y%m%d-%H%M%S")
+        backup_name = f"{stamp}-{key.replace('/', '__')}"
+        shutil.copy2(target, BACKUP_DIR / backup_name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(normalized, encoding="utf-8")
+    os.replace(tmp, target)
+    return {"key": key, "saved_at": now_shanghai_str(), "bytes": len(normalized.encode("utf-8"))}
+
+
+def parse_multipart(content_type: str, body: bytes) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    if "multipart/form-data" not in content_type.lower():
+        raise ValueError("需要 multipart/form-data 请求。")
+    raw = b"Content-Type: " + content_type.encode("latin-1", errors="ignore") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
+    msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(raw)
+    fields: dict[str, str] = {}
+    files: list[dict[str, Any]] = []
+    for part in msg.iter_parts():
+        disp = part.get_content_disposition()
+        if disp != "form-data":
+            continue
+        name = part.get_param("name", header="content-disposition") or ""
+        filename = part.get_filename()
+        payload = part.get_payload(decode=True) or b""
+        if filename is not None:
+            files.append({"field": name, "filename": filename, "data": payload, "content_type": part.get_content_type()})
+        else:
+            fields[name] = payload.decode("utf-8", errors="replace")
+    return fields, files
+
+
+def run_cmd(cmd: list[str], cwd: Path = SOURCE_REPO, env: dict[str, str] | None = None, check: bool = True, log_fn=None) -> subprocess.CompletedProcess[str]:
+    merged_env = os.environ.copy()
+    merged_env["GIT_TERMINAL_PROMPT"] = "0"
+    if env:
+        merged_env.update(env)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=merged_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    output_lines: list[str] = []
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        output_lines.append(line)
+        if log_fn:
+            log_fn(line)
+    returncode = proc.wait()
+    full = "".join(output_lines)
+    if check and returncode != 0:
+        raise RuntimeError(f"命令执行失败 ({returncode}): {' '.join(cmd)}\n{full[-1200:]}")
+    return subprocess.CompletedProcess(cmd, returncode, full, "")
+
+
+def git_status_info() -> dict[str, Any]:
+    if not repo_ready():
+        return {
+            "ready": False,
+            "error": f"源码仓库未初始化：{SOURCE_REPO}",
+            "job": get_job_snapshot(),
+            "state": load_studio_state(),
+        }
+    branch = run_cmd(["git", "branch", "--show-current"], check=False).stdout.strip()
+    short_status = run_cmd(["git", "status", "--short"], check=False).stdout.strip()
+    changed_files = [line for line in short_status.splitlines() if line.strip()]
+    head = run_cmd(["git", "log", "-1", "--pretty=format:%h|%s|%ci"], check=False).stdout.strip()
+    head_parts = head.split("|", 2) if head else ["", "", ""]
+    ab = run_cmd(["git", "rev-list", "--left-right", "--count", "origin/source...HEAD"], check=False)
+    behind, ahead = 0, 0
+    if ab.returncode == 0 and len(ab.stdout.strip().split()) == 2:
+        behind_s, ahead_s = ab.stdout.strip().split()
+        behind, ahead = int(behind_s), int(ahead_s)
+    return {
+        "ready": True,
+        "repo": str(SOURCE_REPO),
+        "web_root": str(WEB_ROOT),
+        "branch": branch,
+        "dirty_count": len(changed_files),
+        "changed_files": changed_files[:80],
+        "ahead": ahead,
+        "behind": behind,
+        "head_hash": head_parts[0],
+        "head_subject": head_parts[1] if len(head_parts) > 1 else "",
+        "head_date": head_parts[2] if len(head_parts) > 2 else "",
+        "post_count": len(list(posts_dir().glob("*.md"))) if posts_dir().exists() else 0,
+        "state": load_studio_state(),
+        "job": get_job_snapshot(),
+    }
+
+
+def _load_deploy_hk_module():
+    path = SOURCE_REPO / "tools" / "hk_deploy" / "deploy_hk.py"
+    spec = importlib.util.spec_from_file_location("ori_deploy_hk_runtime", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载部署脚本：{path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def execute_publish_main() -> str:
+    if not repo_ready():
+        raise RuntimeError(f"源码仓库不存在：{SOURCE_REPO}")
+    t0 = time.time()
+    hexo_bin = SOURCE_REPO / "node_modules" / ".bin" / "hexo"
+    if not hexo_bin.exists():
+        raise RuntimeError("未找到 node_modules/.bin/hexo，请先在服务器源码仓运行 npm ci。")
+
+    env = {"TZ": "Asia/Shanghai", "NODE_ENV": "production"}
+    append_job_log("1/4 清理旧构建产物...")
+    run_cmd([str(hexo_bin), "clean"], env=env, log_fn=append_job_log)
+
+    append_job_log("2/4 生成香港主站静态文件（TZ=Asia/Shanghai）...")
+    run_cmd(
+        [str(hexo_bin), "--config", "_config.yml,tools/hk_deploy/_config.hk.yml", "generate"],
+        env=env,
+        log_fn=append_job_log,
+    )
+
+    append_job_log("3/4 生成网关页、短链映射 share-map.json 与 robots.txt...")
+    deploy_hk = _load_deploy_hk_module()
+    cfg = json.loads((SOURCE_REPO / "tools" / "hk_deploy" / "hk_deploy.config.json").read_text(encoding="utf-8-sig"))
+    public_dir = SOURCE_REPO / "public"
+    blog_path = str(cfg.get("hkBlogPath", "/blog/"))
+    deploy_hk.rewrite_hk_asset_paths(public_dir, blog_path)
+    deploy_hk.write_share_map(public_dir, blog_path)
+    deploy_hk.write_gateway_page(cfg, public_dir)
+    deploy_hk.write_root_verification_files(cfg, public_dir)
+    deploy_hk.write_robots_txt(public_dir)
+
+    append_job_log("4/4 原子替换主站目录 /var/www/ori2333-blog ...")
+    next_dir = WEB_ROOT.parent / (WEB_ROOT.name + ".studio-next")
+    bak_dir = WEB_ROOT.parent / (WEB_ROOT.name + ".studio-bak")
+    if next_dir.exists():
+        shutil.rmtree(next_dir)
+    if bak_dir.exists():
+        shutil.rmtree(bak_dir)
+    shutil.copytree(public_dir, next_dir)
+    # Ensure nginx can read every file/directory
+    for root, dirs, files in os.walk(next_dir):
+        os.chmod(root, 0o755)
+        for fname in files:
+            os.chmod(Path(root) / fname, 0o644)
+    if WEB_ROOT.exists():
+        os.rename(WEB_ROOT, bak_dir)
+    try:
+        os.rename(next_dir, WEB_ROOT)
+    except Exception:
+        if bak_dir.exists() and not WEB_ROOT.exists():
+            os.rename(bak_dir, WEB_ROOT)
+        raise
+    if bak_dir.exists():
+        shutil.rmtree(bak_dir)
+
+    post_count = len(list((WEB_ROOT / "blog" / "s").glob("*/index.html"))) if (WEB_ROOT / "blog" / "s").exists() else 0
+    elapsed = round(time.time() - t0, 1)
+    summary = f"主站发布成功（耗时 {elapsed}s，线上文章 {post_count} 篇）"
+    save_studio_state(
+        last_publish={
+            "at": now_shanghai_str(),
+            "ok": True,
+            "elapsed": elapsed,
+            "post_count": post_count,
+            "summary": summary,
+        }
+    )
+    return summary
+
+
+def execute_sync_github(commit_message: str = "") -> str:
+    if not repo_ready():
+        raise RuntimeError(f"源码仓库不存在：{SOURCE_REPO}")
+    t0 = time.time()
+    message = (commit_message or "").strip() or f"chore: sync from studio ({now_shanghai_str()})"
+    if "[skip-hk]" not in message:
+        message = f"{message} [skip-hk]"
+
+    append_job_log("1/4 检查工作区变更...")
+    run_cmd(["git", "add", "-A"], log_fn=append_job_log)
+    # Never commit generated build artifacts
+    run_cmd(["git", "reset", "--", "public", "db.json", ".deploy_git"], check=False, log_fn=append_job_log)
+    diff_check = run_cmd(["git", "diff", "--cached", "--quiet"], check=False)
+    committed = False
+    if diff_check.returncode != 0:
+        append_job_log(f"2/4 提交变更：{message}")
+        run_cmd(["git", "commit", "-m", message], log_fn=append_job_log)
+        committed = True
+    else:
+        append_job_log("2/4 工作区无新变更，检查是否有未推送提交...")
+
+    append_job_log("3/4 拉取 GitHub 远端状态 (origin/source)...")
+    run_cmd(["git", "fetch", "origin", "source"], log_fn=append_job_log)
+    ab = run_cmd(["git", "rev-list", "--left-right", "--count", "origin/source...HEAD"], check=True).stdout.strip()
+    behind, ahead = (int(x) for x in ab.split())
+    if behind > 0:
+        append_job_log(f"远端有 {behind} 个新提交，尝试 rebase...")
+        rebase = run_cmd(["git", "rebase", "origin/source"], check=False, log_fn=append_job_log)
+        if rebase.returncode != 0:
+            run_cmd(["git", "rebase", "--abort"], check=False, log_fn=append_job_log)
+            raise RuntimeError("与 GitHub 远端存在冲突，已自动中止 rebase。请先检查冲突后再同步。")
+        ab = run_cmd(["git", "rev-list", "--left-right", "--count", "origin/source...HEAD"], check=True).stdout.strip()
+        behind, ahead = (int(x) for x in ab.split())
+
+    if ahead == 0:
+        summary = "GitHub 已是最新，无需推送。"
+        save_studio_state(
+            last_sync={
+                "at": now_shanghai_str(),
+                "ok": True,
+                "elapsed": round(time.time() - t0, 1),
+                "summary": summary,
+            }
+        )
+        return summary
+
+    append_job_log(f"4/4 推送 {ahead} 个提交到 GitHub (origin/source)...")
+    run_cmd(["git", "push", "origin", "source"], log_fn=append_job_log)
+    head_hash = run_cmd(["git", "rev-parse", "--short", "HEAD"], check=False).stdout.strip()
+    elapsed = round(time.time() - t0, 1)
+    summary = f"已同步到 GitHub（{head_hash}，耗时 {elapsed}s）。GitHub Pages 与 EdgeOne 将由 Actions 自动更新。"
+    if not committed:
+        summary = f"已补推本地提交到 GitHub（{head_hash}，耗时 {elapsed}s）。"
+    save_studio_state(
+        last_sync={
+            "at": now_shanghai_str(),
+            "ok": True,
+            "elapsed": elapsed,
+            "commit": head_hash,
+            "summary": summary,
+        }
+    )
+    return summary
+
+
+def execute_pull_github() -> str:
+    if not repo_ready():
+        raise RuntimeError(f"源码仓库不存在：{SOURCE_REPO}")
+    status = run_cmd(["git", "status", "--short"], check=False).stdout.strip()
+    if status:
+        raise RuntimeError("服务器工作区有未提交变更，请先点「同步到 GitHub」后再拉取，避免覆盖。")
+    append_job_log("从 GitHub 拉取 origin/source 最新内容...")
+    run_cmd(["git", "pull", "--ff-only", "origin", "source"], log_fn=append_job_log)
+    head_hash = run_cmd(["git", "rev-parse", "--short", "HEAD"], check=False).stdout.strip()
+    return f"已拉取最新源码（{head_hash}）。如需在线上生效请点击「发布主站」。"
+
+
+def csrf_token_for_session(session_token: str) -> str:
+    return hashlib.sha256(f"ori-csrf:{session_token}".encode("utf-8")).hexdigest()[:32]
