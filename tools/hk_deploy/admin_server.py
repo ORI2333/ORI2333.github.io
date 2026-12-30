@@ -120,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"enabled": False, "views": 0, "default_accent": opts["default_accent"]})
                 return
             post_path = normalize_interaction_path(query.get("path", [""])[0])
-            self.send_json({"enabled": True, "path": post_path, "views": get_view_count(post_path), "likes": get_like_count(post_path), "default_accent": opts["default_accent"]})
+            self.send_json({"enabled": True, "path": post_path, "views": get_view_count(post_path), "likes": get_like_count(post_path), "default_accent": opts["default_accent"], "default_season": opts["default_season"]})
             return
         if path == "/api/views/batch":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -130,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             raw_paths = query.get("paths", [""])[0]
             paths = [p.strip() for p in raw_paths.split(",") if p.strip()][:80]
-            self.send_json({"enabled": True, "counts": get_views_batch(paths), "default_accent": opts["default_accent"]})
+            self.send_json({"enabled": True, "counts": get_views_batch(paths), "default_accent": opts["default_accent"], "default_season": opts["default_season"]})
             return
         if path == "/api/comments":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -306,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "无效路径"}, status=HTTPStatus.BAD_REQUEST)
                     return
                 count = increment_view(post_path)
-                self.send_json({"enabled": True, "path": post_path, "views": count, "likes": get_like_count(post_path), "default_accent": opts["default_accent"]})
+                self.send_json({"enabled": True, "path": post_path, "views": count, "likes": get_like_count(post_path), "default_accent": opts["default_accent"], "default_season": opts["default_season"]})
             except Exception as exc:
                 self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
@@ -425,6 +425,8 @@ class Handler(BaseHTTPRequestHandler):
                             set_site_option(k, "1" if i_in[k] else "0")
                     if "default_accent" in i_in and str(i_in["default_accent"]) in {"aurora", "sakura", "sunset", "glacier"}:
                         set_site_option("default_accent", str(i_in["default_accent"]))
+                    if "default_season" in i_in and str(i_in["default_season"]) in {"auto", "winter", "spring", "summer", "autumn", "off"}:
+                        set_site_option("default_season", str(i_in["default_season"]))
                 res = studio.save_visual_settings(payload)
                 res["interaction"] = get_site_options()
                 self.send_json(res)
@@ -604,7 +606,7 @@ def init_db() -> None:
         conn.execute(
             "create table if not exists site_options (key text primary key, value text not null)"
         )
-        for key, default_val in (("views_enabled", "1"), ("comments_enabled", "1"), ("comments_moderation", "0"), ("default_accent", "aurora")):
+        for key, default_val in (("views_enabled", "1"), ("comments_enabled", "1"), ("comments_moderation", "0"), ("default_accent", "aurora"), ("default_season", "auto")):
             conn.execute("insert or ignore into site_options (key, value) values (?, ?)", (key, default_val))
         columns = {row[1] for row in conn.execute("pragma table_info(ip_cache)")}
         for name, definition in (("country", "text not null default ''"), ("latitude", "real"), ("longitude", "real")):
@@ -695,6 +697,7 @@ def get_site_options() -> dict[str, object]:
         "comments_enabled": True,
         "comments_moderation": False,
         "default_accent": "aurora",
+        "default_season": "auto",
     }
     with connect() as conn:
         rows = conn.execute("select key, value from site_options").fetchall()
@@ -703,13 +706,16 @@ def get_site_options() -> dict[str, object]:
         if k == "default_accent":
             if str(row["value"]) in {"aurora", "sakura", "sunset", "glacier"}:
                 defaults[k] = str(row["value"])
+        elif k == "default_season":
+            if str(row["value"]) in {"auto", "winter", "spring", "summer", "autumn", "off"}:
+                defaults[k] = str(row["value"])
         elif k in defaults:
             defaults[k] = str(row["value"]) in {"1", "true", "True", "yes"}
     return defaults
 
 
 def set_site_option(key: str, value: str) -> None:
-    if key not in {"views_enabled", "comments_enabled", "comments_moderation", "default_accent"}:
+    if key not in {"views_enabled", "comments_enabled", "comments_moderation", "default_accent", "default_season"}:
         return
     with connect() as conn:
         conn.execute("insert or replace into site_options (key, value) values (?, ?)", (key, value))
@@ -1714,6 +1720,17 @@ def settings_page(csrf_token: str) -> str:
                       <option value="sakura">樱粉紫霞</option>
                       <option value="sunset">日落琥珀</option>
                       <option value="glacier">冰川青柠</option>
+                    </select>
+                  </div>
+                  <div class="field col-4">
+                    <label for="vs-default-season">默认季节动态效果（仅主站）</label>
+                    <select id="vs-default-season">
+                      <option value="auto">自动按月份（当前冬季飘雪）</option>
+                      <option value="winter">冬 · 飘雪</option>
+                      <option value="spring">春 · 樱花</option>
+                      <option value="summer">夏 · 萤火</option>
+                      <option value="autumn">秋 · 枫叶</option>
+                      <option value="off">关闭</option>
                     </select>
                   </div>
                 </div>

@@ -1172,6 +1172,7 @@
       gv("vs-comments-enabled").checked = Boolean(it.comments_enabled);
       gv("vs-comments-mod").checked = Boolean(it.comments_moderation);
       if (gv("vs-default-accent")) gv("vs-default-accent").value = it.default_accent || "aurora";
+      if (gv("vs-default-season")) gv("vs-default-season").value = it.default_season || "auto";
 
       gv("vs-h-title").value = h.title || "";
       gv("vs-h-subtitle").value = h.subtitle || "";
@@ -1217,6 +1218,7 @@
           comments_enabled: gv("vs-comments-enabled").checked,
           comments_moderation: gv("vs-comments-mod").checked,
           default_accent: gv("vs-default-accent") ? gv("vs-default-accent").value : "aurora",
+          default_season: gv("vs-default-season") ? gv("vs-default-season").value : "auto",
         },
         hexo: {
           title: gv("vs-h-title").value,
