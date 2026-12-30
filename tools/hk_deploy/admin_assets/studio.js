@@ -1,6 +1,46 @@
 (function () {
   "use strict";
 
+  // ---------- Theme Toggle (synced across all admin pages) ----------
+  const THEME_KEY = "ori_blog_admin_theme";
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem(THEME_KEY, theme);
+    document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+      const sun = btn.querySelector(".icon-sun");
+      const moon = btn.querySelector(".icon-moon");
+      if (sun && moon) {
+        sun.style.display = theme === "dark" ? "block" : "none";
+        moon.style.display = theme === "dark" ? "none" : "block";
+      }
+      btn.setAttribute("title", theme === "dark" ? "切换到浅色玻璃" : "切换到深色玻璃");
+    });
+  }
+  const initialTheme =
+    localStorage.getItem(THEME_KEY) ||
+    (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  applyTheme(initialTheme);
+  document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      applyTheme(next);
+      if (typeof window.__oriRerenderPreview === "function") window.__oriRerenderPreview();
+    });
+  });
+
+  // ---------- macOS Liquid Glass Dock Neighbor Magnification ----------
+  const dockItems = Array.from(document.querySelectorAll(".ori-dock .dock-item"));
+  dockItems.forEach((item, idx) => {
+    item.addEventListener("mouseenter", () => {
+      dockItems.forEach((other, i) => {
+        other.classList.toggle("neighbor", Math.abs(i - idx) === 1);
+      });
+    });
+    item.addEventListener("mouseleave", () => {
+      dockItems.forEach((other) => other.classList.remove("neighbor"));
+    });
+  });
+
   const csrfMeta = document.querySelector('meta[name="ori-csrf"]');
   const CSRF = csrfMeta ? csrfMeta.getAttribute("content") || "" : "";
 
@@ -190,20 +230,53 @@
     });
   }
 
+  const syncModal = document.getElementById("sync-modal");
+  const syncMsgInput = document.getElementById("sync-commit-msg");
+  const syncCancelBtn = document.getElementById("sync-modal-cancel");
+  const syncConfirmBtn = document.getElementById("sync-modal-confirm");
+
+  async function runSyncGithub(message) {
+    try {
+      if (jobDrawer) jobDrawer.hidden = false;
+      await apiPostJson("/admin/api/sync", { message: message || "" });
+      toast("开始同步到 GitHub...", "");
+      startJobPolling();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
   if (btnSync) {
-    btnSync.addEventListener("click", async () => {
+    btnSync.addEventListener("click", () => {
       if (typeof window.__oriHasUnsaved === "function" && window.__oriHasUnsaved()) {
         if (!confirm("当前编辑器有未保存的改动，是否先同步已保存的文件到 GitHub？")) return;
       }
-      const msg = prompt("输入本次同步提交说明（留空自动生成，将自动附带 [skip-hk]）：", "");
-      if (msg === null) return;
-      try {
-        if (jobDrawer) jobDrawer.hidden = false;
-        await apiPostJson("/admin/api/sync", { message: msg });
-        toast("开始同步到 GitHub...", "");
-        startJobPolling();
-      } catch (err) {
-        toast(err.message, "err");
+      if (syncModal && syncMsgInput) {
+        syncMsgInput.value = "";
+        syncModal.hidden = false;
+        setTimeout(() => syncMsgInput.focus(), 40);
+      } else {
+        runSyncGithub("");
+      }
+    });
+  }
+
+  if (syncCancelBtn && syncModal) {
+    syncCancelBtn.addEventListener("click", () => { syncModal.hidden = true; });
+    syncModal.addEventListener("click", (e) => { if (e.target === syncModal) syncModal.hidden = true; });
+  }
+  if (syncConfirmBtn && syncModal) {
+    syncConfirmBtn.addEventListener("click", () => {
+      const msg = syncMsgInput ? syncMsgInput.value.trim() : "";
+      syncModal.hidden = true;
+      runSyncGithub(msg);
+    });
+  }
+  if (syncMsgInput && syncConfirmBtn) {
+    syncMsgInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        syncConfirmBtn.click();
       }
     });
   }
@@ -356,8 +429,9 @@
 
     const mermaidNodes = target.querySelectorAll(".mermaid[data-code]");
     if (mermaidNodes.length > 0) {
+      const mmTheme = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "default";
       ensureMermaid().then((mermaid) => {
-        mermaid.initialize({ startOnLoad: false, theme: "default", fontFamily: "inherit" });
+        mermaid.initialize({ startOnLoad: false, theme: mmTheme, fontFamily: "inherit" });
         mermaidNodes.forEach((node) => {
           const code = decodeURIComponent(node.getAttribute("data-code") || "");
           mermaidSeq += 1;
@@ -415,6 +489,31 @@
     let currentExtra = {};
     let dirty = false;
     let previewTimer = null;
+
+    const btnToggleMeta = document.getElementById("btn-toggle-meta");
+    const metaGrid = document.getElementById("meta-grid");
+    const metaSummary = document.getElementById("meta-summary");
+    if (btnToggleMeta && metaGrid) {
+      btnToggleMeta.addEventListener("click", () => {
+        metaGrid.hidden = !metaGrid.hidden;
+        btnToggleMeta.textContent = metaGrid.hidden ? "展开属性" : "收起属性";
+      });
+    }
+
+    function updateMetaSummary() {
+      if (!metaSummary) return;
+      const parts = [];
+      if (fDraft && fDraft.checked) parts.push("草稿");
+      else parts.push("正式发布");
+      if (fCategories && fCategories.value.trim()) parts.push(fCategories.value.trim());
+      if (fTags && fTags.value.trim()) parts.push(fTags.value.split(",").filter(Boolean).length + " 标签");
+      if (fCover && fCover.value.trim()) parts.push("已设封面");
+      metaSummary.textContent = parts.join(" · ");
+    }
+
+    window.__oriRerenderPreview = () => {
+      if (fBody && previewEl) renderMarkdownPreview(fBody.value, previewEl);
+    };
 
     window.__oriHasUnsaved = () => dirty;
     window.addEventListener("beforeunload", (e) => {
@@ -522,6 +621,7 @@
       fBody.value = post.body || "";
       if (btnDelete) btnDelete.disabled = currentIsNew;
       updateCoverThumb();
+      updateMetaSummary();
       updateWordCount();
       renderMarkdownPreview(fBody.value, previewEl);
       setDirty(false);
@@ -671,9 +771,13 @@
 
     // Bind events
     [fTitle, fFilename, fDate, fUpdated, fCategories, fTags, fCover].forEach((el) => {
-      if (el) el.addEventListener("input", () => { setDirty(true); if (el === fCover) updateCoverThumb(); });
+      if (el) el.addEventListener("input", () => {
+        setDirty(true);
+        if (el === fCover) updateCoverThumb();
+        updateMetaSummary();
+      });
     });
-    if (fDraft) fDraft.addEventListener("change", () => setDirty(true));
+    if (fDraft) fDraft.addEventListener("change", () => { setDirty(true); updateMetaSummary(); });
     if (fBody) {
       fBody.addEventListener("input", () => { setDirty(true); schedulePreview(); });
       fBody.addEventListener("keydown", (e) => {

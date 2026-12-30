@@ -133,11 +133,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.handle_api_get(path)
             return
+        if path == "/admin/assets/studio.css":
+            asset_path = ADMIN_ASSETS_DIR / "studio.css"
+            self.send_file(asset_path, "text/css; charset=utf-8")
+            return
         if path in {
             "/admin/assets/jsvectormap.min.js",
             "/admin/assets/jsvectormap.css",
             "/admin/assets/world.js",
-            "/admin/assets/studio.css",
             "/admin/assets/studio.js",
             "/admin/assets/marked.min.js",
         }:
@@ -301,6 +304,9 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError) as exc:
             self.send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
+            if exc.__class__.__module__.startswith("yaml"):
+                self.send_json({"error": f"YAML 格式错误：{exc}"}, status=HTTPStatus.BAD_REQUEST)
+                return
             self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def csrf_token(self) -> str:
@@ -767,8 +773,8 @@ def dashboard_page() -> str:
             markers: data.markers,
             markerStyle: {{ initial: {{ fill: '#f9736b', stroke: '#ffffff', strokeWidth: 1.5 }} }},
             markerLabelStyle: {{ initial: {{ display: 'none' }} }},
-            visualizeData: {{ scale: ['#e5f4f2', '#176b66'], values: data.countries }},
-            regionStyle: {{ initial: {{ fill: '#d8e7e8', stroke: '#ffffff', strokeWidth: 0.45 }} }}
+            visualizeData: {{ scale: ['#d9f0ff', '#2b86d6'], values: data.countries }},
+            regionStyle: {{ initial: {{ fill: 'rgba(180,204,228,0.45)', stroke: 'rgba(255,255,255,0.75)', strokeWidth: 0.45 }} }}
           }});
         }})();
         </script>
@@ -865,8 +871,27 @@ def article_page(article: str) -> str:
     )
 
 
+def svg_icon(name: str) -> str:
+    icons = {
+        "pen": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+        "sliders": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>',
+        "chart": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 4 5-6"/></svg>',
+        "key": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3"/></svg>',
+        "globe": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>',
+        "logout": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+        "sun": '<svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>',
+        "moon": '<svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+        "image": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>',
+        "upload": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
+        "rocket": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/></svg>',
+        "cloud": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>',
+        "download": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+    }
+    return icons.get(name, "")
+
+
 def studio_status_bar() -> str:
-    return """
+    return f"""
         <section id="studio-status-bar" class="studio-status-bar">
           <div class="studio-status-info">
             <span id="pill-dirty" class="status-pill">检查状态...</span>
@@ -875,9 +900,9 @@ def studio_status_bar() -> str:
             <span id="pill-sync" class="status-pill">GitHub：-</span>
           </div>
           <div class="studio-actions">
-            <button id="btn-pull-github" type="button" class="btn btn-sm" title="当你在其他地方推送了 GitHub source 分支时拉取到服务器">拉取 GitHub</button>
-            <button id="btn-publish-main" type="button" class="btn btn-primary">1. 发布主站</button>
-            <button id="btn-sync-github" type="button" class="btn btn-sync">2. 同步到 GitHub</button>
+            <button id="btn-pull-github" type="button" class="btn btn-sm" title="拉取 GitHub source 分支最新改动">{svg_icon("download")}<span>拉取</span></button>
+            <button id="btn-publish-main" type="button" class="btn btn-primary">{svg_icon("rocket")}<span>1. 发布主站</span></button>
+            <button id="btn-sync-github" type="button" class="btn btn-sync">{svg_icon("cloud")}<span>2. 同步到 GitHub</span></button>
           </div>
         </section>
         <section id="job-drawer" class="job-drawer" hidden>
@@ -887,22 +912,33 @@ def studio_status_bar() -> str:
           </div>
           <pre id="job-log" class="job-log"></pre>
         </section>
+        <div id="sync-modal" class="modal-backdrop" hidden>
+          <div class="modal-card" role="dialog" aria-modal="true" aria-label="同步到 GitHub">
+            <h3>同步到 GitHub</h3>
+            <p class="settings-desc">提交将自动附带 <code>[skip-hk]</code>，只更新 GitHub 备份与 Pages / EdgeOne，不会重复覆盖主站。</p>
+            <div class="field">
+              <label for="sync-commit-msg">提交说明（可选，留空自动生成）</label>
+              <input id="sync-commit-msg" type="text" placeholder="例如：feat: 新增文章或调整主题配色">
+            </div>
+            <div class="modal-actions">
+              <button id="sync-modal-cancel" type="button" class="btn">取消</button>
+              <button id="sync-modal-confirm" type="button" class="btn btn-sync">{svg_icon("cloud")}<span>确认同步</span></button>
+            </div>
+          </div>
+        </div>
     """
 
 
 def write_page(csrf_token: str) -> str:
-    head = (
-        f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
-        '<link rel="stylesheet" href="/admin/assets/studio.css">'
-    )
+    head = f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
     body = f"""
         <div id="write-page">
           {studio_status_bar()}
           <div class="studio-shell">
             <aside id="studio-sidebar" class="studio-sidebar">
               <div class="sidebar-top-actions">
-                <button id="btn-new-post" type="button" class="btn btn-primary btn-sm">+ 新建文章</button>
-                <button id="btn-upload-md" type="button" class="btn btn-sm">上传 .md</button>
+                <button id="btn-new-post" type="button" class="btn btn-primary btn-sm">+ 新建</button>
+                <button id="btn-upload-md" type="button" class="btn btn-sm">{svg_icon("upload")}<span>上传 .md</span></button>
                 <input id="input-upload-md" type="file" accept=".md,.markdown,text/markdown" multiple hidden>
               </div>
               <input id="post-search" class="sidebar-search" type="search" placeholder="搜索标题 / 文件名 / 标签...">
@@ -912,14 +948,21 @@ def write_page(csrf_token: str) -> str:
                 <button type="button" data-filter="draft">草稿</button>
               </div>
               <div id="post-list" class="post-list"><div class="empty">加载文章列表...</div></div>
-              <div class="drop-hint">可直接拖拽 .md 文件到此处上传</div>
+              <div class="drop-hint">支持拖拽多个 .md 文件到此区域</div>
             </aside>
             <section class="studio-main">
-              <div class="meta-grid">
-                <div class="field col-8">
-                  <label for="f-title">文章标题</label>
-                  <input id="f-title" type="text" placeholder="输入文章标题">
+              <div class="title-hero">
+                <input id="f-title" class="title-input" type="text" placeholder="输入文章标题...">
+                <div class="meta-toggle-row">
+                  <div class="studio-status-info">
+                    <span id="meta-summary" class="status-pill">正式发布</span>
+                    <label class="draft-toggle"><input id="f-draft" type="checkbox"> 存为草稿</label>
+                  </div>
+                  <button id="btn-toggle-meta" type="button" class="btn btn-sm">展开属性</button>
                 </div>
+              </div>
+
+              <div id="meta-grid" class="meta-grid" hidden>
                 <div class="field col-4">
                   <label for="f-filename">文件名（.md）</label>
                   <input id="f-filename" type="text" placeholder="留空自动生成 YYYY-MM-DD-标题.md">
@@ -929,6 +972,10 @@ def write_page(csrf_token: str) -> str:
                   <input id="f-date" type="text" placeholder="YYYY-MM-DD HH:MM:SS">
                 </div>
                 <div class="field col-4">
+                  <label for="f-updated">更新日期（可选）</label>
+                  <input id="f-updated" type="text" placeholder="留空则按发布日期">
+                </div>
+                <div class="field col-4">
                   <label for="f-categories">分类（逗号分隔）</label>
                   <input id="f-categories" type="text" placeholder="例如：项目, 嵌入式">
                 </div>
@@ -936,20 +983,12 @@ def write_page(csrf_token: str) -> str:
                   <label for="f-tags">标签（逗号分隔）</label>
                   <input id="f-tags" type="text" placeholder="例如：Linux, Hexo, Nginx">
                 </div>
-                <div class="field col-6">
-                  <label for="f-cover">封面图床 URL（推荐腾讯云 COS 链接）</label>
+                <div class="field col-4">
+                  <label for="f-cover">封面图床 URL（推荐 COS）</label>
                   <div class="cover-row">
-                    <input id="f-cover" type="url" placeholder="https://... 或留空使用默认封面">
+                    <input id="f-cover" type="url" placeholder="https://... 留空用默认封面">
                     <img id="f-cover-thumb" class="cover-thumb" alt="封面预览" hidden>
                   </div>
-                </div>
-                <div class="field col-4">
-                  <label for="f-updated">更新日期（可选）</label>
-                  <input id="f-updated" type="text" placeholder="留空则按发布日期">
-                </div>
-                <div class="field col-2">
-                  <label>&nbsp;</label>
-                  <label class="draft-toggle"><input id="f-draft" type="checkbox"> 存为草稿</label>
                 </div>
               </div>
 
@@ -966,8 +1005,8 @@ def write_page(csrf_token: str) -> str:
                   <button type="button" class="btn btn-sm" data-md="more" title="摘要分隔">摘要</button>
                   <button type="button" class="btn btn-sm" data-md="math" title="KaTeX 公式">公式</button>
                   <button type="button" class="btn btn-sm" data-md="mermaid" title="Mermaid 图表">图表</button>
-                  <button id="btn-insert-img-url" type="button" class="btn btn-sm btn-primary">插入图床链接</button>
-                  <button id="btn-upload-img" type="button" class="btn btn-sm" title="可选：直接上传图片到服务器 source/images/posts/">传图</button>
+                  <button id="btn-insert-img-url" type="button" class="btn btn-sm btn-primary">{svg_icon("image")}<span>插入图床链接</span></button>
+                  <button id="btn-upload-img" type="button" class="btn btn-sm" title="可选：直接上传图片到服务器 source/images/posts/">{svg_icon("upload")}<span>传图</span></button>
                   <input id="input-upload-img" type="file" accept="image/*" hidden>
                 </div>
                 <div class="toolbar-group">
@@ -1014,16 +1053,12 @@ def write_page(csrf_token: str) -> str:
         </div>
 
         <script src="/admin/assets/marked.min.js"></script>
-        <script src="/admin/assets/studio.js"></script>
     """
-    return layout("写作与上传", body, head=head)
+    return layout("写作与上传", body, head=head, active="write")
 
 
 def settings_page(csrf_token: str) -> str:
-    head = (
-        f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
-        '<link rel="stylesheet" href="/admin/assets/studio.css">'
-    )
+    head = f'<meta name="ori-csrf" content="{escape(csrf_token)}">'
     body = f"""
         <div id="settings-page">
           {studio_status_bar()}
@@ -1039,13 +1074,12 @@ def settings_page(csrf_token: str) -> str:
             <textarea id="settings-editor" class="settings-textarea" spellcheck="false"></textarea>
             <div class="save-bar">
               <span id="settings-save-state">加载配置中...</span>
-              <span>保存后请点击上方「1. 发布主站」使其生效；需要备份/更新 EdgeOne 与 GitHub Pages 时再点「2. 同步到 GitHub」。</span>
+              <span>保存后点「1. 发布主站」生效；再点「2. 同步到 GitHub」备份并更新镜像。</span>
             </div>
           </section>
         </div>
-        <script src="/admin/assets/studio.js"></script>
     """
-    return layout("云端设置", body, head=head)
+    return layout("云端设置", body, head=head, active="settings")
 
 
 def login_page(message: str = "") -> str:
@@ -1054,14 +1088,40 @@ def login_page(message: str = "") -> str:
         "后台登录",
         f"""
         <main class="login">
-          <form method="post" action="/admin/login">
-            <h1>ORI 博客后台</h1>
-            {alert}
-            <label>账号<input name="username" value="admin" autocomplete="username"></label>
-            <label>密码<input name="password" type="password" autocomplete="current-password"></label>
-            <button type="submit">登录</button>
-          </form>
+          <button type="button" class="login-theme-btn" data-theme-toggle aria-label="切换主题" title="切换深浅玻璃">
+            {svg_icon("sun")}{svg_icon("moon")}
+          </button>
+          <div class="login-card">
+            <div class="login-avatar"><img src="/blog/images/theme/头像.jpg" alt="ORI2333"></div>
+            <h1>ORI Studio</h1>
+            <p class="login-sub">云端写作 · 设置中心 · 访问统计</p>
+            <form method="post" action="/admin/login">
+              {alert}
+              <label>账号<input name="username" value="admin" autocomplete="username"></label>
+              <label>密码<input name="password" type="password" placeholder="请输入后台密码" autocomplete="current-password"></label>
+              <button type="submit">进入控制台</button>
+            </form>
+            <a class="login-back" href="/blog/">← 返回博客主站</a>
+          </div>
         </main>
+        <script>
+        (function(){{
+          var KEY='ori_blog_admin_theme';
+          function apply(t){{
+            document.documentElement.setAttribute('data-theme', t);
+            localStorage.setItem(KEY, t);
+            document.querySelectorAll('[data-theme-toggle]').forEach(function(b){{
+              var s=b.querySelector('.icon-sun'), m=b.querySelector('.icon-moon');
+              if(s&&m){{ s.style.display=t==='dark'?'block':'none'; m.style.display=t==='dark'?'none':'block'; }}
+            }});
+          }}
+          var init=localStorage.getItem(KEY)||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+          apply(init);
+          document.querySelectorAll('[data-theme-toggle]').forEach(function(b){{
+            b.addEventListener('click',function(){{ apply(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark'); }});
+          }});
+        }})();
+        </script>
         """,
     )
 
@@ -1072,34 +1132,62 @@ def password_page(message: str = "") -> str:
         "修改密码",
         f"""
         <section class="panel narrow">
+          <p class="eyebrow">SECURITY</p>
+          <h1>修改后台密码</h1>
+          <p class="muted" style="margin:0 0 16px;">密码至少 10 位，修改后当前会话会失效，请重新登录。</p>
           {alert}
           <form method="post" action="/admin/password">
             <label>旧密码<input name="old_password" type="password" autocomplete="current-password"></label>
             <label>新密码<input name="new_password" type="password" autocomplete="new-password"></label>
             <label>确认新密码<input name="confirm_password" type="password" autocomplete="new-password"></label>
-            <button type="submit">保存</button>
+            <button type="submit">保存新密码</button>
           </form>
         </section>
         """,
+        active="password",
     )
 
 
-def layout(title: str, body: str, head: str = "") -> str:
+def layout(title: str, body: str, head: str = "", active: str = "stats") -> str:
+    def cls(name: str) -> str:
+        return "dock-item active" if active == name else "dock-item"
+
     return base_page(
         title,
         f"""
-        <header>
-          <div><strong>ORI 博客后台</strong><span>{escape(title)}</span></div>
-          <nav>
-            <a href="/admin/write">写作</a>
-            <a href="/admin/settings">设置</a>
-            <a href="/admin/">统计</a>
-            <a href="/admin/password">密码</a>
-            <a href="/blog/" target="_blank" rel="noreferrer">看主站</a>
-            <form method="post" action="/admin/logout"><button type="submit">退出</button></form>
-          </nav>
+        <header class="ori-topbar">
+          <div class="ori-topbar-inner">
+            <a class="ori-brand" href="/admin/write">
+              <div class="ori-avatar-ring"><img src="/blog/images/theme/头像.jpg" alt="ORI2333"></div>
+              <div class="ori-brand-text">
+                <strong>ORI Studio</strong>
+                <span>{escape(title)}</span>
+              </div>
+            </a>
+            <div class="ori-topbar-right">
+              <span class="ori-top-pill ori-top-page-tag">{escape(title)}</span>
+              <button type="button" class="ori-top-pill" data-theme-toggle aria-label="切换主题" title="切换深浅玻璃">
+                {svg_icon("sun")}{svg_icon("moon")}
+              </button>
+            </div>
+          </div>
         </header>
-        <main>{body}</main>
+        <main class="ori-main">{body}</main>
+        <nav class="ori-dock-wrap" aria-label="后台导航 Dock">
+          <div class="ori-dock">
+            <a class="{cls('write')}" href="/admin/write" aria-label="写作与上传">{svg_icon("pen")}<span class="dock-tip">写作</span></a>
+            <a class="{cls('settings')}" href="/admin/settings" aria-label="云端设置">{svg_icon("sliders")}<span class="dock-tip">设置</span></a>
+            <a class="{cls('stats')}" href="/admin/" aria-label="访问统计">{svg_icon("chart")}<span class="dock-tip">统计</span></a>
+            <a class="{cls('password')}" href="/admin/password" aria-label="修改密码">{svg_icon("key")}<span class="dock-tip">密码</span></a>
+            <span class="dock-sep" aria-hidden="true"></span>
+            <a class="dock-item" href="/blog/" target="_blank" rel="noreferrer" aria-label="查看主站">{svg_icon("globe")}<span class="dock-tip">主站</span></a>
+            <button type="button" class="dock-item" data-theme-toggle aria-label="切换深浅模式">{svg_icon("sun")}{svg_icon("moon")}<span class="dock-tip">主题</span></button>
+            <form class="dock-form" method="post" action="/admin/logout">
+              <button type="submit" class="dock-item danger" aria-label="退出登录">{svg_icon("logout")}<span class="dock-tip">退出</span></button>
+            </form>
+          </div>
+        </nav>
+        <script src="/admin/assets/studio.js"></script>
         """,
         head=head,
     )
@@ -1112,57 +1200,11 @@ def base_page(title: str, body: str, head: str = "") -> str:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>{escape(title)} - ORI 博客后台</title>
+  <title>{escape(title)} - ORI Studio</title>
+  <link rel="icon" href="/blog/images/theme/头像.jpg">
+  <script>(function(){{try{{var t=localStorage.getItem('ori_blog_admin_theme');if(!t)t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t);}}catch(e){{}}}})();</script>
+  <link rel="stylesheet" href="/admin/assets/studio.css">
   {head}
-  <style>
-    * {{ box-sizing: border-box; }}
-    body {{ margin: 0; font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; background: #f3f6f8; color: #17212f; }}
-    header {{ display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 18px 28px; background: #15202b; color: #fff; }}
-    header span {{ display: block; margin-top: 4px; color: #c8d4df; font-size: 13px; }}
-    nav {{ display: flex; align-items: center; gap: 12px; }}
-    nav a, button {{ border: 1px solid #c9d4df; border-radius: 6px; padding: 8px 12px; background: #fff; color: #17212f; text-decoration: none; cursor: pointer; font: inherit; }}
-    nav form {{ margin: 0; }}
-    main {{ padding: 28px 24px 40px; max-width: 1320px; margin: 0 auto; }}
-    .dashboard-intro, .section-heading {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }}
-    .dashboard-intro {{ margin-bottom: 18px; }}
-    .dashboard-intro h1 {{ margin: 0 0 8px; font-size: clamp(24px, 3vw, 34px); }}
-    .eyebrow {{ margin: 0 0 8px; color: #176b66; font-size: 11px; font-weight: 800; letter-spacing: .16em; }}
-    .summary {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }}
-    .summary div, .panel, .login form {{ background: #fff; border: 1px solid #d8e0ea; border-radius: 12px; box-shadow: 0 12px 28px rgba(20, 31, 48, .08); }}
-    .summary div {{ padding: 18px; }}
-    .summary strong {{ display: block; font-size: 28px; color: #176b66; }}
-    .summary span, .muted {{ color: #647386; }}
-    .retention-badge, .panel-kpi {{ display: inline-flex; align-items: center; flex: none; border-radius: 999px; padding: 7px 11px; background: #e8f6f3; color: #176b66; font-size: 12px; font-weight: 700; white-space: nowrap; }}
-    .panel {{ padding: 20px; margin-bottom: 18px; overflow-x: auto; }}
-    .panel.narrow {{ max-width: 560px; }}
-    .dashboard-grid {{ display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, .85fr); gap: 18px; align-items: stretch; }}
-    .map-panel, .trend-panel {{ min-width: 0; }}
-    #visitor-map {{ height: 420px; min-width: 560px; margin-top: 12px; border-radius: 10px; background: linear-gradient(145deg, #f7fbfb, #edf5f5); }}
-    .map-credit {{ margin: 8px 0 0; color: #8491a1; font-size: 11px; }}
-    .map-credit a {{ color: #176b66; }}
-    .trend-list {{ display: grid; gap: 13px; margin-top: 22px; }}
-    .trend-row {{ display: grid; grid-template-columns: 48px 1fr 38px; align-items: center; gap: 10px; font-size: 12px; }}
-    .trend-bar {{ height: 9px; overflow: hidden; border-radius: 99px; background: #e8eef1; }}
-    .trend-bar i {{ display: block; height: 100%; min-width: 2px; border-radius: inherit; background: linear-gradient(90deg, #48b8a8, #176b66); }}
-    .trend-count {{ color: #176b66; font-weight: 800; text-align: right; }}
-    h1, h2 {{ margin: 0 0 8px; letter-spacing: 0; }}
-    h2 {{ font-size: 18px; }}
-    table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-    th, td {{ padding: 11px 9px; border-bottom: 1px solid #e5ebf2; text-align: left; vertical-align: top; }}
-    th {{ color: #516173; font-weight: 700; white-space: nowrap; }}
-    td.path, td.ua {{ overflow-wrap: anywhere; }}
-    td.path a {{ color: #176b66; font-weight: 600; }}
-    .empty {{ padding: 24px 9px; color: #8491a1; text-align: center; }}
-    .login {{ min-height: 100vh; display: grid; place-items: center; padding: 20px; }}
-    .login form {{ width: min(420px, 100%); padding: 22px; }}
-    label {{ display: grid; gap: 7px; margin: 0 0 14px; color: #516173; }}
-    input {{ min-height: 38px; padding: 8px 10px; border: 1px solid #d4dde8; border-radius: 6px; font: inherit; }}
-    form button[type="submit"], .login button {{ background: #176b66; border-color: #176b66; color: white; font-weight: 700; }}
-    .alert {{ padding: 10px 12px; border-radius: 6px; background: #fff5ec; color: #95430d; }}
-    .alert.ok {{ background: #eefaf3; color: #176b66; }}
-    @media (max-width: 900px) {{ .dashboard-grid {{ grid-template-columns: 1fr; }} }}
-    @media (max-width: 760px) {{ header, nav, .dashboard-intro, .section-heading {{ align-items: flex-start; flex-direction: column; }} .summary {{ grid-template-columns: 1fr 1fr; }} main {{ padding: 20px 14px 32px; }} #visitor-map {{ min-width: 0; height: 320px; }} }}
-  </style>
 </head>
 <body>{body}</body>
 </html>"""
